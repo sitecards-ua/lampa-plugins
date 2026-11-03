@@ -13,7 +13,16 @@
 // certificates and FENIX does not start here. A new site is one more entry in SOURCES. ES5 for Chromium 53.
 (function () {
   'use strict';
-  if (window.claudespaceAnitube) return;
+  if (window.claudespaceAnitube) {
+    // The TV may load the CUB copy before its local copy. Upgrade the shared
+    // source object without registering another button or another component.
+    var existing = window.claudespaceAnitubeApi;
+    if (existing && existing.sources) {
+      existing.sources.forEach(function (source) { if (source.name === 'animelib') source.native = true; });
+      try { var upgradeLog = new XMLHttpRequest(); upgradeLog.open('POST', 'http://127.0.0.1:8765/log'); upgradeLog.send('[anitube] local native-animelib-v1 applied'); } catch (ignore) {}
+    }
+    return;
+  }
   window.claudespaceAnitube = true;
 
   var HELPER = 'http://127.0.0.1:8765';
@@ -29,6 +38,7 @@
   function log(text) {
     try { var x = new XMLHttpRequest(); x.open('POST', HELPER + '/log'); x.send('[anitube] ' + text); } catch (e) {}
   }
+
 
   function request(url, done, post, language) {
     var x = new XMLHttpRequest();
@@ -313,7 +323,7 @@
   // animelib.org (Russian site): its JSON API through our helper (it wants the site's Referer); every
   // episode lists a Kodik player per voice-over team.
   var ANIMELIB = {
-    name: 'animelib', title: 'AnimeLib', api: HELPER + '/animelib/api', russian: true,
+    name: 'animelib', title: 'AnimeLib', api: HELPER + '/animelib/api', russian: true, native: true,
     search: function (query, done) {
       getJson(ANIMELIB.api + '/anime?q=' + encodeURIComponent(query), function (error, data) {
         if (error) return done(error);
@@ -1523,17 +1533,17 @@
       }
       var playlist = voice.episodes.map(function (episode) {
         var cell = {title: [name, episode.title === name ? '' : episode.title, label(voice)].filter(Boolean).join(' · ')};
-        if (!src.native) cell.hls_type = 'hlsjs';
+        cell.hls_type = src.native ? 'native' : 'hlsjs';
         // Lampa keeps the watch progress under the same key online plugins use, and the rows show it.
         try { cell.timeline = Lampa.Timeline.view(hash(episode.number)); } catch (error) {}
         // An ASHDI episode (UAFlix) goes to the TV's own player: hls.js could not read it.
-        cell.url = function (call) { stream(episode, function (url, error, qualities, native) { cell.url = url; if (qualities) cell.quality = qualities; if (native) delete cell.hls_type; call(); }); };
+        cell.url = function (call) { stream(episode, function (url, error, qualities, native) { cell.url = url; if (qualities) cell.quality = qualities; if (native) cell.hls_type = 'native'; log('next ' + src.name + ' ' + cell.title); call(); }); };
         return cell;
       });
       stream(voice.episodes[index], function (url, error, qualities, native) {
         if (!url) return Lampa.Noty.show('Не вдалося отримати відео цієї серії' + (error ? ': ' + error : ''));
         playlist[index].url = url;
-        if (native) delete playlist[index].hls_type;
+        if (native) playlist[index].hls_type = 'native';
         if (qualities) playlist[index].quality = qualities;
         log('play ' + src.name + ' ' + playlist[index].title + ' ' + url);
         Lampa.Player.play(playlist[index]);
@@ -1654,7 +1664,7 @@
       '</style>');
     Lampa.Component.add('cs_anitube', component);
     Lampa.Listener.follow('full', addButton);
-    log('loaded');
+    log('loaded native-animelib-v1');
     resume();
   }
   if (window.appready) init();
