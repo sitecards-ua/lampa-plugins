@@ -1,0 +1,107 @@
+/* Українські аудіодоріжки першими в результатах торентів Lampa. */
+(function () {
+  'use strict';
+
+  function isUkr(value) {
+    return /^(?:uk|ukr|uk[-_]ua|ukrainian|українська)$/i.test(String(value || '').trim());
+  }
+
+  function hasUkrAudio(item) {
+    if (!item) return false;
+    var languages = Array.isArray(item.languages) ? item.languages.filter(Boolean) : [];
+    if (languages.length) return languages.some(isUkr);
+    var streams = item.ffprobe && item.ffprobe.streams;
+    var audio = Array.isArray(streams) ? streams.filter(function (track) { return track.codec_type === 'audio'; }) : [];
+    if (audio.some(function (track) { return isUkr(track.tags && track.tags.language); })) return true;
+    if (audio.some(function (track) { return track.tags && track.tags.language && track.tags.language !== 'und'; })) return false;
+    var title = String(item.Title || '');
+    var release = title.search(/\b(?:web[ -]?(?:dl|rip)|blu[ -]?ray|bdrip|hdtv|[247]?[0-9]{3}p|4k|h[ .]?26[45]|hevc)\b/i);
+    if (release < 0) return false;
+    var audioTags = title.slice(release).split(/(?:\b(?:sub(?:title)?s?|srt)\b|субтитр\w*)/i)[0];
+    return /(?:^|[\s[(|/+,.\-])(?:ukr|українська\s+озвучка|укр\.?\s+дубляж)(?=$|[\s\])|/+,.\-])/i.test(audioTags);
+  }
+
+  function ukrFirst(list) {
+    var ukrainian = [];
+    var others = [];
+    list.forEach(function (item) { (hasUkrAudio(item) ? ukrainian : others).push(item); });
+    ukrainian.concat(others).forEach(function (item, index) { list[index] = item; });
+    return list;
+  }
+
+  function prioritize(data) {
+    if (!data || !Array.isArray(data.Results)) return data;
+    var list = data.Results.slice();
+    var ordered = Object.assign({}, data);
+    // Lampa може відсортувати масив на місці або замінити його після групування переглянутих.
+    Object.defineProperty(ordered, 'Results', {
+      enumerable: true,
+      get: function () { return ukrFirst(list); },
+      set: function (next) { if (Array.isArray(next)) list = next; }
+    });
+    return ordered;
+  }
+
+  function resultKey(item) {
+    var link = item.MagnetUri || item.Link || '';
+    var hash = /(?:\?|&)xt=urn:btih:([a-z0-9]+)/i.exec(link);
+    return hash ? hash[1].toLowerCase() : link || [item.Title, item.Size, item.Tracker].join('|');
+  }
+
+  function union(first, second) {
+    var seen = Object.create(null);
+    return first.concat(second).filter(function (item) {
+      if (!item) return false;
+      var key = resultKey(item);
+      if (seen[key]) return false;
+      seen[key] = true;
+      return true;
+    });
+  }
+
+  function install(parser) {
+    if (!parser || typeof parser.get !== 'function' || parser.claudeUkrTorrentPriority) return;
+    var get = parser.get;
+    parser.claudeUkrTorrentPriority = true;
+    parser.get = function (params, done, fail) {
+      var context = this;
+      var selected = String(params && params.search || '').trim().toLowerCase();
+      var names = params && Array.isArray(params.claudeSearchAliases) ? params.claudeSearchAliases :
+        params && params.component === 'torrents' && !params.clarification ? [params.search_two] : [];
+      var second = names.find(function (value) {
+        return typeof value === 'string' && value.trim().length >= 3 && value.length <= 180 && value.trim().toLowerCase() !== selected;
+      });
+      if (!second) return get.call(context, params, function (data) { done(prioritize(data)); }, fail);
+
+      var firstError;
+      function searchSecond(first) {
+        var fallback = Object.assign({}, params, { search: second.trim(), clarification: true, from_search: true });
+        return get.call(context, fallback, function (response) {
+          var firstList = first && Array.isArray(first.Results) ? first.Results : [];
+          var nextList = response && Array.isArray(response.Results) ? response.Results : [];
+          done(prioritize(Object.assign({}, response, first, { Results: union(firstList, nextList) })));
+        }, function (error) {
+          if (first) done(prioritize(first));
+          else fail(firstError || error);
+        });
+      }
+      return get.call(context, params, searchSecond, function (error) {
+        firstError = error;
+        if (/429|too many requests/i.test(String(error))) fail(error);
+        else searchSecond(null);
+      });
+    };
+  }
+
+  if (typeof module !== 'undefined' && module.exports) module.exports = { install: install };
+  if (typeof window === 'undefined') return;
+  if (window.Lampa && window.Lampa.Parser) install(window.Lampa.Parser);
+  else {
+    var timer = setInterval(function () {
+      if (!window.Lampa || !window.Lampa.Parser) return;
+      clearInterval(timer);
+      install(window.Lampa.Parser);
+    }, 250);
+    setTimeout(function () { clearInterval(timer); }, 15000);
+  }
+})();
