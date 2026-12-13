@@ -59,12 +59,30 @@
     });
   }
 
+  var eastAsianScript = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+  var latinOnly = /^[ -~\u00c0-\u024f]+$/;
+
+  // Jac.red \u0437\u0430 \u044f\u043f\u043e\u043d\u0441\u044c\u043a\u043e\u044e \u0447\u0438 \u043a\u043e\u0440\u0435\u0439\u0441\u044c\u043a\u043e\u044e \u043d\u0430\u0437\u0432\u043e\u044e \u043c\u0430\u0439\u0436\u0435 \u043d\u0456\u0447\u043e\u0433\u043e \u043d\u0435 \u0437\u043d\u0430\u0445\u043e\u0434\u0438\u0442\u044c (\u00ab\u846c\u9001\u306e\u30d5\u30ea\u30fc\u30ec\u30f3\u00bb \u2014 0,
+  // \u00abSousou no Frieren\u00bb \u2014 148). TMDB \u0443 \u043a\u0430\u0440\u0442\u0446\u0456 Lampa \u043c\u0430\u0454 alternative_titles: \u0431\u0435\u0440\u0435\u043c\u043e \u043b\u0430\u0442\u0438\u043d\u0441\u044c\u043a\u0443.
+  function latinTitle(card) {
+    var alt = card && card.alternative_titles;
+    var list = alt && (alt.results || alt.titles);
+    if (!Array.isArray(list)) return '';
+    var latin = list.filter(function (item) {
+      return item && typeof item.title === 'string' && item.title.trim().length >= 3 && latinOnly.test(item.title);
+    });
+    var pick = function (test) { for (var i = 0; i < latin.length; i++) if (test(latin[i])) return latin[i].title.trim(); };
+    return pick(function (item) { return /romaji/i.test(item.type || ''); }) ||
+      pick(function (item) { return (card.origin_country || []).indexOf(item.iso_3166_1) >= 0 || item.iso_3166_1 === 'JP' || item.iso_3166_1 === 'KR'; }) ||
+      pick(function (item) { return item.iso_3166_1 === 'US' && !/literal/i.test(item.type || ''); }) ||
+      pick(function () { return true; }) || '';
+  }
+
   function alternateNames(params, selected) {
     if (!params) return [];
     if (Array.isArray(params.claudeSearchAliases)) return params.claudeSearchAliases;
     if (params.component !== 'torrents' || params.clarification || params.from_search) return [];
     var card = params.movie || {};
-    var eastAsianScript = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
     var names = eastAsianScript.test(selected) ? [card.title, card.name, params.search_two] :
       [params.search_two, card.title, card.name];
     return names.filter(function (value) {
@@ -83,6 +101,11 @@
     parser.claudeUkrTorrentPriority = true;
     parser.get = function (params, done, fail) {
       var context = this;
+      if (params && params.component === 'torrents' && !params.clarification && !params.from_search &&
+          eastAsianScript.test(String(params.search || ''))) {
+        var latin = latinTitle(params.movie);
+        if (latin) params = Object.assign({}, params, { search: latin, claudeOriginalSearch: params.search });
+      }
       var selected = String(params && params.search || '').trim().toLowerCase();
       var second = alternateNames(params, selected).find(function (value) {
         return typeof value === 'string' && value.trim().length >= 3 && value.length <= 180 && value.trim().toLowerCase() !== selected;
