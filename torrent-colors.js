@@ -48,4 +48,28 @@
   }
 
   if (window.Lampa && Lampa.Listener) Lampa.Listener.follow('torrent', paint);
+
+  /* Назви субтитрів у плеєрі. Lampa бере з даних торента (ffprobe) лише назви
+     звукових доріжок, а субтитри на ТВ лишаються «Невідомо». Додаємо список
+     субтитрів з тих самих даних у тому ж порядку, що й у файлі — плеєр сам
+     підставить їх (translate.subs[номер доріжки]). Раз на запуск відео. */
+  function subsFromFfprobe(streams) {
+    return streams.filter(function (s) { return s && s.codec_type == 'subtitle'; }).map(function (s) {
+      var t = s.tags || {};
+      var title = String(t.title || t.TITLE || '').trim();
+      if (s.disposition && s.disposition.forced && !/forced|форс/i.test(title)) title = (title ? title + ' ' : '') + '(forced)';
+      return { language: t.language || t.LANGUAGE || '', label: title };
+    });
+  }
+
+  if (window.Lampa && Lampa.Player && Lampa.Player.listener) {
+    Lampa.Player.listener.follow('create', function (e) {
+      var d = e && e.data;
+      if (!d || !Array.isArray(d.ffprobe) || Array.isArray(d.translate)) return;
+      var subs = subsFromFfprobe(d.ffprobe);
+      if (!subs.length) return;
+      if (!d.translate || typeof d.translate !== 'object') d.translate = {};
+      if (!d.translate.subs) d.translate.subs = subs;
+    });
+  }
 })();
