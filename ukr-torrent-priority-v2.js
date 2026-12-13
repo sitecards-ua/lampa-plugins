@@ -72,8 +72,13 @@
     });
   }
 
-  function install(parser) {
+  // Jac.red на другий запит поспіль часто відповідає 429, а Lampa передає замість коду лише
+  // «Парсер не відповідає». Тому запасний пошук після будь-якої помилки повторюємо з паузою.
+  var RETRY_DELAYS = [3000, 8000];
+
+  function install(parser, options) {
     if (!parser || typeof parser.get !== 'function' || parser.claudeUkrTorrentPriority) return;
+    var delays = options && Array.isArray(options.retryDelays) ? options.retryDelays : RETRY_DELAYS;
     var get = parser.get;
     parser.claudeUkrTorrentPriority = true;
     parser.get = function (params, done, fail) {
@@ -85,13 +90,17 @@
       if (!second) return get.call(context, params, function (data) { done(prioritize(data)); }, fail);
 
       var firstError;
-      function searchSecond(first) {
+      function searchSecond(first, attempt) {
+        attempt = attempt || 0;
         var fallback = Object.assign({}, params, { search: second.trim(), clarification: true, from_search: true });
         return get.call(context, fallback, function (response) {
           var firstList = first && Array.isArray(first.Results) ? first.Results : [];
           var nextList = response && Array.isArray(response.Results) ? response.Results : [];
           done(prioritize(Object.assign({}, response, first, { Results: union(firstList, nextList) })));
         }, function (error) {
+          if (first && attempt < delays.length) {
+            return setTimeout(function () { searchSecond(first, attempt + 1); }, delays[attempt]);
+          }
           if (first) done(prioritize(first));
           else fail(firstError || error);
         });
