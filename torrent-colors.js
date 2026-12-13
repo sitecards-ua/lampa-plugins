@@ -19,7 +19,19 @@
     '.tc-c{color:#4db6ff!important;border-color:rgba(77,182,255,.55)!important;background:rgba(77,182,255,.12)!important}' +
     '.torrent-item.tc-ir{border:2px solid rgba(255,95,109,.45);border-radius:.6em}' +
     '.torrent-item.tc-iy{border:2px solid rgba(255,195,113,.45);border-radius:.6em}' +
-    '.torrent-item.tc-ig{border:2px solid rgba(119,205,178,.45);border-radius:.6em}';
+    '.torrent-item.tc-ig{border:2px solid rgba(119,205,178,.45);border-radius:.6em}' +
+    // вибраний торент — біла рамка (outline не зсуває сусідів, на відміну від border)
+    '.torrent-item.focus{outline:3px solid #fff;outline-offset:-1px}' +
+    // українські трекери своїм кольором
+    '.tc-t-toloka{color:#3498db;font-weight:700}.tc-t-utopia{color:#9b59b6;font-weight:700}.tc-t-mazepa{color:#c9a0dc;font-weight:700}' +
+    // вікно «Файли»: відео й доріжки з даних торента
+    '.tc-fi__h{color:rgba(255,255,255,.6);margin:1.1em 0 .5em;font-size:1.1em}' +
+    '.tc-fi__r{display:flex;align-items:center;padding:.8em 1em;background:rgba(255,255,255,.05);border-radius:.4em;margin-bottom:.4em}' +
+    '.tc-fi__r.focus{background:rgba(255,255,255,.18)}' +
+    '.tc-fi__r>div{flex-shrink:0;padding-left:1em;text-align:right}' +
+    '.tc-fi__r>.tc-fi__n{width:1.8em;padding-left:0;text-align:left}.tc-fi__r>.tc-fi__l{width:3.5em;text-align:left}' +
+    '.tc-fi__r>.tc-fi__t{flex:1 1 auto;flex-shrink:1;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}' +
+    '.tc-fi__s{display:inline-block;margin:0 .4em .4em 0;padding:.25em .5em;border-radius:.3em;background:rgba(255,255,255,.08)}';
 
   var style = document.createElement('style');
   style.textContent = css;
@@ -43,11 +55,85 @@
     var bp = q('.torrent-item__bitrate span');
     if (bp && rate) bp.className = 'tc-b tc-' + (rate <= 10 ? 'y' : rate <= 60 ? 'g' : 'r');
     if (item.classList) item.classList.add('tc-i' + s);
+    var tr = q('.torrent-item__tracker');
+    if (tr && /toloka|utopia|mazepa/i.test(tr.textContent)) {
+      tr.innerHTML = tr.textContent.split(/\s*,\s*/).map(function (n) {
+        var k = /toloka|utopia|mazepa/i.exec(n);
+        return k ? '<span class="tc-t-' + k[0].toLowerCase() + '">' + esc(n) + '</span>' : esc(n);
+      }).join(', ');
+    }
     window.__tcStat.n++;
     window.__tcStat.ms += Date.now() - t;
   }
 
+  function esc(t) { return String(t).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
   if (window.Lampa && Lampa.Listener) Lampa.Listener.follow('torrent', paint);
+
+  /* Вікно «Файли»: під файлом — відео (роздільність, тривалість, кодек, бітрейт)
+     і аудіодоріжки (мова, озвучка, кодек, канали, бітрейт), як у звичайній Lampa.
+     Дані вже є в торенті (ffprobe від парсера) — нічого не завантажуємо.
+     Малюємо один раз, під найбільшим файлом. */
+  var lastTorrent = null;
+  var VC = { hevc: 'H265', h264: 'H264', av1: 'AV1', vp9: 'VP9', mpeg4: 'MPEG4' };
+  var CH = { 1: '1.0', 2: '2.0', 3: '2.1', 6: '5.1', 7: '6.1', 8: '7.1' };
+  function rate(t, s) {
+    var b = parseInt((t && (t.BPS || t['BPS-eng'])) || (s && s.bit_rate), 10) || 0;
+    if (!b) return '';
+    return b >= 1e6 ? Math.round(b / 1e6) + ' Мбіт/с' : Math.round(b / 1e3) + ' Кбіт/с';
+  }
+  function voice(t) {
+    var x = String(t || '').trim();
+    if (/\bkbps\b|^(e-?ac-?3|ac-?3|aac|dts|truehd|flac|opus|mp3)\b/i.test(x)) return ''; // це не озвучка, а опис кодека
+    var p = x.split(/\s+[—-]\s+/);
+    return p.length > 1 ? p[p.length - 1] : x;
+  }
+  function row(cells) {
+    return '<div class="tc-fi__r selector">' + cells.map(function (c) { return '<div class="' + c[0] + '">' + esc(c[1]) + '</div>'; }).join('') + '</div>';
+  }
+  function fileInfo(ff) {
+    var v = ff.filter(function (s) { return s.codec_type == 'video' && !(s.disposition && s.disposition.attached_pic); })[0];
+    var au = ff.filter(function (s) { return s.codec_type == 'audio'; });
+    var su = ff.filter(function (s) { return s.codec_type == 'subtitle'; });
+    var h = '';
+    if (v) {
+      var t = v.tags || {};
+      h += '<div class="tc-fi__h">Відео</div>' + row([
+        ['tc-fi__t', v.width && v.height ? v.width + 'x' + v.height : ''],
+        ['', String(t.DURATION || t['DURATION-eng'] || '').split('.')[0]],
+        ['', VC[v.codec_name] || String(v.codec_name || '').toUpperCase()],
+        ['', rate(t, v)]]);
+    }
+    if (au.length) {
+      h += '<div class="tc-fi__h">Аудіодоріжки</div>';
+      au.forEach(function (a, i) {
+        var t = a.tags || {};
+        h += row([['tc-fi__n', i + 1], ['tc-fi__l', String(t.language || t.LANGUAGE || '').toUpperCase()],
+          ['tc-fi__t', voice(t.title || t.TITLE)], ['', String(a.codec_name || '').toUpperCase()],
+          ['', CH[a.channels] || (a.channels ? a.channels + 'ch' : '')], ['', rate(t, a)]]);
+      });
+    }
+    if (su.length) {
+      h += '<div class="tc-fi__h">Субтитри</div><div class="tc-fi__r selector" style="display:block">' + su.map(function (s) {
+        var t = s.tags || {};
+        var n = String(t.language || t.LANGUAGE || '').toUpperCase();
+        var ti = String(t.title || t.TITLE || '').trim();
+        return '<span class="tc-fi__s">' + esc(n + (ti ? ' · ' + ti : '')) + '</span>';
+      }).join('') + '</div>';
+    }
+    return h;
+  }
+  if (window.Lampa && Lampa.Listener) {
+    Lampa.Listener.follow('torrent', function (e) { if (e && e.type == 'onenter') lastTorrent = e.element; });
+    Lampa.Listener.follow('torrent_file', function (e) {
+      if (!e || e.type != 'render' || !e.item || !e.items || !lastTorrent || !Array.isArray(lastTorrent.ffprobe)) return;
+      var big = null;
+      e.items.forEach(function (x) { if (!big || (x.length || 0) > (big.length || 0)) big = x; });
+      if (big !== e.element) return;
+      var h = fileInfo(lastTorrent.ffprobe);
+      if (h) (e.item.after ? e.item.after(h) : null);
+    });
+  }
 
   /* Назви субтитрів у плеєрі. Lampa бере з даних торента (ffprobe) лише назви
      звукових доріжок, а субтитри на ТВ лишаються «Невідомо». Додаємо список
