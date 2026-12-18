@@ -1105,12 +1105,18 @@
     x.onerror = x.ontimeout = function () { done(false); };
     x.send();
   }
+  // Which Lampa we are in (lampa.tv or our Lampa 2): our browser hands the screen back to it.
+  function lampaAppId() {
+    var id = '';
+    try { id = window.PalmSystem && (PalmSystem.identifier || '').split(' ')[0]; } catch (e) {}
+    return id === 'com.claudespace.lampa2' ? id : 'lampa.tv';
+  }
   function openOurBrowser() {
     try {
       var bridge = new PalmServiceBridge();
       window.claudespaceLaunchBridge = bridge;
       bridge.onservicecallback = function (reply) { log('open our browser: ' + String(reply).slice(0, 160)); };
-      bridge.call('luna://com.webos.applicationManager/launch', JSON.stringify({id: 'com.claudespace.tvbrowser', params: {returnTo: 'lampa.tv'}}));
+      bridge.call('luna://com.webos.applicationManager/launch', JSON.stringify({id: 'com.claudespace.tvbrowser', params: {returnTo: lampaAppId()}}));
     } catch (error) { log('open our browser failed: ' + error); }
   }
   // The TV unloads Lampa while our browser is in front, so coming back starts Lampa anew on its home
