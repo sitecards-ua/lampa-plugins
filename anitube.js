@@ -1018,7 +1018,8 @@
   // The order a title's site is chosen in: Ukrainian ones in 1080p first, the Russian ones (Kodik: 720p at most) last.
   // Makhno (сервер Bandera, 404 з 09.12.2026) і UFDub (ufdub.com не відповідає) прибрано зі списку 09.12.2026;
   // їхній код лишився — повернути, дописавши назад у SOURCES, якщо оживуть.
-  var SOURCES = [ANITUBE, ANIMEON, MIKAI, UAFLIX, ENEYIDA, UASERIALS, MOVIESTAPE, SERIALNO, BAMBOO, UNIMAY, ANIMELIB, YUMMY, YANI];
+  // UAFlix — після Eneyida/UASerials/Serialno: Evgen його не дивиться (переклад і озвучка найгірші), 18.12.2026.
+  var SOURCES = [ANITUBE, ANIMEON, MIKAI, ENEYIDA, UASERIALS, SERIALNO, UAFLIX, MOVIESTAPE, BAMBOO, UNIMAY, ANIMELIB, YUMMY, YANI];
 
   // Sites search descriptions too, so a result counts only when one of its names matches the card's and its
   // year fits: a film within a year, a series from its first year on (later seasons come later).
