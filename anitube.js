@@ -2752,8 +2752,9 @@
       '<div class="cs-anitube__body"><div class="cs-anitube__head"><div class="cs-anitube__title">{title}</div>' +
       '<div class="cs-anitube__time">{year}</div></div><div class="cs-anitube__name">{info}</div></div></div>');
     $('head').append('<style>' +
-      // webOS runs Lampa without the scroll mask: a long menu's scrolled rows showed over its title.
-      '.selectbox__head{position:relative;z-index:2;background:inherit}' +
+      // webOS runs Lampa without the scroll mask: a long menu's half-scrolled top row sat glued to its title.
+      // A gap and a line under the title, and the list clipped below it.
+      '.selectbox__head{padding-bottom:.9em;border-bottom:1px solid rgba(255,255,255,.12)}.selectbox__body{overflow:hidden}' +
       '.cs-anitube{position:relative;display:flex;background:rgba(0,0,0,.3);border-radius:.3em;margin-bottom:1.5em}' +
       '.cs-anitube.focus::after{content:"";position:absolute;top:-.5em;left:-.5em;right:-.5em;bottom:-.5em;border:.3em solid #fff;border-radius:.7em}' +
       '.cs-anitube__img{position:relative;width:13em;min-height:7.3em;flex-shrink:0;background:rgba(0,0,0,.3);border-radius:.3em;overflow:hidden}' +
