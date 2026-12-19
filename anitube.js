@@ -1670,9 +1670,24 @@
     this.collect = function (src, query, done) {
       cardNames(movie, function (n) {
         var queries = (query ? [query] : src.queries(n)).filter(function (q, i, all) { return q && all.indexOf(q) === i; });
-        var seen = {}, all = [], failed = '';
+        var seen = {}, all = [], failed = '', checkedOriginals = false;
         (function next(i) {
           if (i >= queries.length) {
+            // YummyAnime searches aliases, but its result rows show only Russian titles.
+            // Confirm the original title on the detail page before accepting a match.
+            if (!query && !checkedOriginals && (src === YUMMY || src === PARLORATE) && all.length &&
+                !all.some(function (t) { return matches(t, movie, n.all); })) {
+              checkedOriginals = true;
+              var candidates = all.slice(0, 3), left = candidates.length;
+              candidates.forEach(function (t) {
+                request(t.id, function (error, page) {
+                  var alt = !error && /itemprop="alternativeHeadline"[^>]*>([^<]+)/.exec(page);
+                  if (alt) t.original = alt[1].trim();
+                  if (!--left) next(i);
+                });
+              });
+              return;
+            }
             log(src.name + ' "' + queries.join('" "') + '": ' + all.length + ' results' + (failed ? ', ' + failed : ''));
             all.forEach(function (t, i) {
               t.order = i;
