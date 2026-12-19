@@ -420,6 +420,7 @@
       ep.maxHeight = height;
       try { sessionStorage.setItem('cs_max_' + ep.frame, height + 'p'); } catch (ignore) {}
     }
+    return choice;
   }
   function parVoiceQuality(voice) {
     var best = 0;
@@ -516,7 +517,9 @@
       }
       if (!v.seeking) save(v, v.paused, false);
     }
-    return {tick: tick, manual: function () { target = 0; ready = true; }, flush: function (v) { save(v, true, v && v.ended); }};
+    return {tick: tick, manual: function () { target = 0; ready = true; }, flush: function (v) { save(v, true, v && v.ended); },
+      // Where hls.js should start loading, so it does not fetch the episode's beginning first.
+      from: function () { return !ready && target > 0 ? target : 0; }};
   }
 
   function playParlorate(episodes, index, timelineFor, voiceTitle, onClose) {
@@ -908,7 +911,18 @@
           engine.config.maxBufferSize = 8000000;
           engine.config.backBufferLength = 12;
         }
-        if (engine && engine !== hls) once('hls', (engine.levels || []).length + ' levels');
+        if (engine && engine !== hls) {
+          once('hls', (engine.levels || []).length + ' levels');
+          // Before the manifest is parsed hls.js has not started loading: begin at the saved time
+          // and at the chosen quality instead of loading 0:00 in a low level and seeking later.
+          if (engine.config && !(engine.levels && engine.levels.length)) {
+            var from = progress.from();
+            if (from > 0) { engine.config.startPosition = from; ev('start-at', Math.round(from) + ''); }
+            if (engine.on) engine.on('hlsManifestParsed', function () {
+              try { var level = parMax(engine, ep, true, wanted); if (level >= 0) { engine.startLevel = level; ev('start-level', engine.levels[level].height + 'p'); } } catch (ignore) {}
+            });
+          }
+        }
         hls = engine;
         watch(v, engine);
         if (v.currentTime > 0 && !v.seeking && v.readyState >= 2) parMax(hls, ep, false, wanted);
