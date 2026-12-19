@@ -1885,7 +1885,7 @@
     login.find('.settings-param__name').text(signed ? 'AnimeLib: увійдено ✓' : signed === false ? 'Увійти в AnimeLib' : 'AnimeLib: перевіряю вхід…');
     login.find('.settings-param__descr').text(signed ? 'AnimeLib грає в 1080p. Натисніть, щоб увійти іншим акаунтом.' :
       'Логін і пароль — один раз. Тоді в AnimeLib 1080p замість 720p.');
-    if (logout) logout.toggleClass('hide', !signed).toggleClass('selector', !!signed);
+    if (logout) logout.find('.settings-param__descr').text(signed ? 'Тоді в AnimeLib знову 720p.' : 'Ви не увійшли в AnimeLib.');
   }
   function animelibLoginStart() {
     try {
@@ -2701,6 +2701,7 @@
         field: {name: 'Вийти з AnimeLib', description: 'Тоді в AnimeLib знову 720p.'},
         onRender: function (item) { logoutItem = item; paint(); },
         onChange: function () {
+          if (!animelibSigned) return Lampa.Noty.show('Ви не увійшли в AnimeLib');
           var controller = Lampa.Controller.enabled().name;
           Lampa.Select.show({title: 'Вийти з AnimeLib?', items: [{title: 'Ні', stay: true}, {title: 'Так, вийти'}],
             onSelect: function (a) {
