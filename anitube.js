@@ -476,22 +476,114 @@
     return stop;
   }
 
-  function playParlorate(episodes, index, onClose) {
+  // Keep the same Timeline key as Lampa's native player and the episode rows.
+  function parProgress(timeline, resume) {
+    var target = resume && timeline && timeline.percent < 100 ? +timeline.time || 0 : 0;
+    var ready = false, seeking = false, lastTime = -1, lastWrite = 0;
+    function save(v, force, ended) {
+      if (!timeline || !ready || !v || !isFinite(v.duration) || v.duration <= 0 || (!ended && !force && v.seeking)) return;
+      var t = ended ? v.duration : v.currentTime;
+      if (!(t >= 0) || t > v.duration + 1 || (!ended && t === lastTime)) return;
+      if (!force && !ended && Date.now() - lastWrite < 10000) return;
+      try {
+        timeline.handler(ended ? 100 : Math.min(99, Math.floor(100 * t / v.duration)), t, v.duration);
+        lastTime = t;
+        lastWrite = Date.now();
+      } catch (ignore) {}
+    }
+    function tick(v) {
+      if (!timeline || !v || !isFinite(v.duration) || v.duration <= 0) return;
+      if (!ready) {
+        if (v.readyState < 2 || !v.currentTime || v.seeking) return;
+        if (target > 0 && target < v.duration - 1 && Math.abs(v.currentTime - target) > 2) {
+          if (!seeking) { v.currentTime = target; seeking = true; return; }
+          if (v.currentTime < target - 2) return;
+        }
+        ready = true;
+        lastWrite = Date.now();
+      }
+      if (!v.seeking) save(v, v.paused, false);
+    }
+    return {tick: tick, manual: function () { target = 0; ready = true; }, flush: function (v) { save(v, true, v && v.ended); }};
+  }
+
+  function playParlorate(episodes, index, timelineFor, voiceTitle, onClose) {
     var box = document.createElement('div'), hint = document.createElement('div'), frame, timer, hide, started, clicked, legacy, closed;
     box.id = 'cs-parlorate';
     box.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;background:black;z-index:2147483647';
-    hint.style.cssText = 'position:absolute;left:5%;bottom:9%;padding:12px 22px;background:rgba(0,0,0,.85);color:white;font-size:26px;z-index:2';
+    var progress, menu = false, selected = 2, lastOK = 0;
+    hint.style.cssText = 'position:absolute;left:0;right:0;bottom:0;padding:84px 5% 4%;color:white;background:linear-gradient(transparent,rgba(6,10,18,.97) 38%);font:28px sans-serif;z-index:2';
+    hint.innerHTML = '<div style="display:flex;align-items:center"><strong style="flex:1;font-size:34px"></strong>' +
+      '<span style="background:#fff;color:#141923;padding:4px 11px;border-radius:6px;font-weight:bold"></span>' +
+      '<span style="margin-left:28px"></span></div><div style="padding:20px 0;cursor:pointer"><div style="height:8px;background:rgba(255,255,255,.34);border-radius:4px">' +
+      '<div style="height:8px;background:#4ecbff;border-radius:4px;width:0"></div></div></div>' +
+      '<div style="display:flex;justify-content:center;align-items:center"></div>';
+    var head = hint.children[0], track = hint.children[1], actions = hint.children[2];
+    var buttons = ['Попередня', '−10 с', 'Пауза', '+10 с', 'Наступна', 'Спочатку', 'До серій'];
+    var codes = [34, 37, 13, 39, 33, 36, 461];
+    var badge = document.createElement('div');
+    badge.style.cssText = 'position:absolute;top:3%;right:3%;background:rgba(0,0,0,.6);color:white;padding:5px 12px;border-radius:6px;font:24px sans-serif;z-index:2;pointer-events:none';
+    box.appendChild(badge);
     box.appendChild(hint);
     document.body.appendChild(box);
-    function show(text) {
-      clearTimeout(hide);
-      hint.textContent = text;
-      hint.style.display = 'block';
-      hide = setTimeout(function () { hint.style.display = 'none'; }, 4000);
+    function paint(v) {
+      var ep = episodes[index], duration = v && isFinite(v.duration) && v.duration || 0;
+      var quality = v && v.videoHeight ? v.videoHeight + 'p' : parQuality(ep);
+      badge.textContent = quality;
+      badge.style.display = quality && hint.style.display === 'none' ? 'block' : 'none';
+      if (hint.style.display === 'none') return;
+      head.children[0].textContent = ep.title + '  ·  ' + voiceTitle + (v && v.paused && duration ? '  ·  Пауза' : '');
+      head.children[1].textContent = quality || '…';
+      head.children[2].textContent = duration ? time(v.currentTime) + ' / ' + time(duration) : 'Завантаження…';
+      track.firstChild.firstChild.style.width = (duration ? Math.min(100, v.currentTime / duration * 100) : 0) + '%';
+      actions.children[2].textContent = v && v.paused ? 'Продовжити' : 'Пауза';
+      buttons.forEach(function (_, i) {
+        var el = actions.children[i], active = selected === i && (menu || i === 2);
+        el.style.background = active ? 'white' : 'rgba(255,255,255,.14)';
+        el.style.color = active ? '#101621' : 'white';
+        el.style.opacity = (i === 0 && !index || i === 4 && !episodes[index + 1]) ? '0.35' : '1';
+      });
     }
+    function show() {
+      clearTimeout(hide);
+      hint.style.display = 'block';
+      paint(video());
+      hide = setTimeout(function () {
+        var v = video();
+        if (v && v.paused) return;
+        hint.style.display = 'none'; menu = false; selected = 2; paint(v);
+      }, 4800);
+    }
+    buttons.forEach(function (label, i) {
+      var el = document.createElement('div');
+      el.textContent = label;
+      el.style.cssText = 'margin:0 7px;padding:14px 21px;border-radius:9px;cursor:pointer;white-space:nowrap';
+      el.onmouseenter = function () { selected = i; menu = true; show(); };
+      el.onclick = function (e) { e.stopPropagation(); if (Date.now() - lastOK > 350) command(codes[i]); };
+      actions.appendChild(el);
+    });
+    track.onclick = function (e) {
+      e.stopPropagation();
+      var v = video(), rect = track.getBoundingClientRect();
+      if (v && isFinite(v.duration) && v.duration > 0) {
+        progress.manual();
+        v.currentTime = v.duration * Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        flush();
+      }
+      show();
+    };
+    box.onmousemove = function () { show(); };
+    box.onclick = function (e) {
+      e.stopPropagation();
+      if (e.target === box && Date.now() - lastOK > 350) { menu = false; selected = 2; command(13); }
+    };
+    function flush() { if (progress) progress.flush(video()); }
+
     function close(error) {
       if (closed) return;
+      flush();
       closed = true;
+      window.removeEventListener('pagehide', flush);
       clearInterval(timer);
       clearTimeout(hide);
       window.removeEventListener('keydown', key, true);
@@ -502,7 +594,12 @@
     }
     function open(n) {
       if (!episodes[n]) return close();
+      flush();
       index = n;
+      menu = false; selected = 2;
+      var timeline;
+      try { timeline = timelineFor(episodes[n].number); } catch (ignore) {}
+      progress = parProgress(timeline, true);
       if (frame) box.removeChild(frame);
       frame = document.createElement('iframe');
       frame.tabIndex = -1;
@@ -511,7 +608,7 @@
       started = Date.now();
       clicked = legacy = false;
       box.appendChild(frame);
-      show(episodes[n].title + ' · Parlorate завантажується…');
+      show();
     }
     function video() {
       try {
@@ -527,6 +624,24 @@
       e.preventDefault(); e.stopImmediatePropagation();
       if (k === 461 || k === 8 || k === 27 || k === 413) return close();
       if (e.repeat && k !== 37 && k !== 39) return;
+      if (k === 38 || k === 40) {
+        menu = k === 40;
+        selected = 2;
+        show(); return;
+      }
+      if (menu && (k === 37 || k === 39)) {
+        selected = (selected + (k === 37 ? -1 : 1) + buttons.length) % buttons.length;
+        show(); return;
+      }
+      if (k === 13) {
+        lastOK = Date.now();
+        if (menu) k = codes[selected];
+      }
+      command(k);
+    }
+    function command(k) {
+      if (closed) return;
+      if (k === 461) return close();
       if (k === 33 || k === 34) {
         var n = index + (k === 33 ? 1 : -1);
         if (episodes[n]) open(n);
@@ -538,15 +653,20 @@
       if (skip && skip.offsetWidth && k === 13) { skip.click(); return; }
       var ad = doc.querySelector('.v-player__video.active');
       if (ad && ad.offsetWidth && !ad.ended && !ad.paused) {
-        show('Очікуємо автоматичного пропуску реклами…');
+        show();
         return;
       }
-      if (k === 37 || k === 39 || k === 412 || k === 417) {
-        if (isFinite(v.duration)) v.currentTime = Math.max(0, Math.min(v.duration, v.currentTime + (k === 37 || k === 412 ? -10 : 10)));
+      if (k === 36) { progress.manual(); v.currentTime = 0; flush(); v.play(); menu = false; selected = 2; }
+      else if (k === 37 || k === 39 || k === 412 || k === 417) {
+        if (isFinite(v.duration) && v.duration > 0) {
+          progress.manual();
+          v.currentTime = Math.max(0, Math.min(v.duration, v.currentTime + (k === 37 || k === 412 ? -10 : 10)));
+          if (v.paused) flush();
+        }
       } else if (k !== 38 && k !== 40) {
-        if (k === 19 || (k !== 415 && !v.paused)) v.pause(); else v.play();
+        if (k === 19 || (k !== 415 && !v.paused)) { v.pause(); flush(); } else v.play();
       }
-      show(episodes[index].title + ' · ' + (v.paused ? 'Пауза · ' : '') + time(v.currentTime) + ' / ' + time(v.duration || 0) + ' · ' + v.videoHeight + 'p');
+      show();
     }
     // Filter the ad request only in this player document, before legacy starts.
     function filterAds(w) {
@@ -586,14 +706,17 @@
           clicked = true;
           if (v.paused) button.click();
         }
+        progress.tick(v);
         if (v.ended) return open(index + 1);
+        paint(v);
         parMax(p.player.tech({IWillNotUseThisInPlugins:true}).hlsjs, ep);
         if (started && v.videoHeight && v.currentTime > 0) {
           started = 0;
-          show(ep.title + ' · ' + (ep.maxHeight || v.videoHeight) + 'p' + ' · OK пауза · ← → 10 с · CH ± серія · Назад');
+          show();
         }
       } catch (ignore) {}
     }
+    window.addEventListener('pagehide', flush);
     window.addEventListener('keydown', key, true);
     document.addEventListener('visibilitychange', visibility);
     open(index);
@@ -2100,7 +2223,7 @@
     }
     function hash(number) {
       var s = season();
-      return Lampa.Utils.hash([s, s > 10 ? ':' : '', number, movie.original_title || movie.original_name].join(''));
+      return Lampa.Utils.hash([s, s > 10 ? ':' : '', number, movie.original_title || movie.original_name || movie.id || name].join(''));
     }
 
     this.draw = function () {
@@ -2159,11 +2282,20 @@
       var voice = voices[voiceIndex], src = source;
       if (src === PARLORATE) {
         if (cancelProbe) { cancelProbe(); pendingPar.unshift(activeEp); cancelProbe = activeEp = null; }
-        if (!closeFrame) closeFrame = playParlorate(voice.episodes, index, function () {
+        var currentSeason = season();
+        var timelineFor = function (number) {
+          var meta = Lampa.Timeline.link && Lampa.Timeline.link(movie, currentSeason, number);
+          var id = Lampa.Utils.hash([currentSeason, currentSeason > 10 ? ':' : '', number, movie.original_title || movie.original_name || movie.id || name].join(''));
+          return Lampa.Timeline.view(id, meta);
+        };
+        if (!closeFrame) closeFrame = playParlorate(voice.episodes, index, timelineFor, voice.title, function () {
           closeFrame = null; runPar();
           if (!destroyed) {
             if (source === PARLORATE && voices[voiceIndex] === voice) {
               paintPar();
+              scroll.render().find('.cs-anitube__timeline').each(function (i) {
+                try { $(this).empty().append(Lampa.Timeline.render(timelineFor(voice.episodes[i].number))); } catch (ignore) {}
+              });
               _this.buildFilter();
             }
             Lampa.Controller.toggle('content');
