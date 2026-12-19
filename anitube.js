@@ -1695,7 +1695,7 @@
         return rows;
       }
       function where(e) { var qq = avail[e.src.name].quality; return e.src.title + (qq ? ' ' + qq : '') + (e.src.russian ? ' (рос.)' : ''); }
-      function collect(n, done) { Lampa.Noty.show('Збираю озвучки з усіх сайтів…'); gather(n, done); }
+      function collect(n, done) { gather(n, done); }
       sb.off('hover:enter').on('hover:enter', function () {
         pick('Сезон', list.map(function (n) { return {title: 'Сезон ' + n, selected: n === S, season: n}; }), function (a) {
           collect(a.season, function (entries) {
