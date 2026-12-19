@@ -434,6 +434,20 @@
   function shortSite(src) {
     return src === PARLORATE ? 'Parlorate' : src === YUMMY ? 'Yummy' : src.title;
   }
+  // One studio, one row in the voice menu: the sites spell it differently ("Glass Moon" / "Glassmoon (UA)",
+  // "Дубляжная" / "ТО Дубляжная", "AniDUB" / "AniDub Online", "Творческая студия МИР" / "мир",
+  // "AniLiberty (AniLibria)" / "AniLibria"). Subtitles stay apart from the voice-over.
+  function voiceKey(title) {
+    var t = String(title || '').toLowerCase(), subs = /субтитр|subtitles/.test(t);
+    t = t.replace(/[|.]?\s*(?:субтитри|субтитры|субтитр\S*|subtitles)/g, ' ')
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\b(?:ukr|ua)\b|укр\S*/g, ' ')
+      .replace(/^\s*(?:то|тс|творческая студия|творча студія|студия|студія)\s+/, ' ')
+      .replace(/\s+(?:online|\.tv|tv)\s*$/, ' ')
+      .replace(/[^a-zа-яіїєґё0-9]+/g, '');
+    if (t === 'aniliberty') t = 'anilibria';
+    return (subs ? 'sub:' : '') + t;
+  }
   function ruVoice(e) { return e.src.russian && !/\(UA\)|\bUKR\b|укр/i.test(e.voice.title); }
 
   function parLegacy(d) {
@@ -2389,10 +2403,7 @@
       wb.removeClass('hide').find('div').text(shortSite(source) + (q ? ' ' + q : '')).removeClass('hide');
       // One row per studio: the same voice-over on several sites ("Amanogawa" on Mikai, AnimeUA, AnimeON)
       // is one row; picking it asks "Звідки" when there is a choice.
-      function key(title) {
-        var t = String(title || '').toLowerCase(), subs = /субтитр/.test(t);
-        return (subs ? 'sub:' : '') + t.replace(/субтитри|субтитр\S*/g, '').replace(/[^a-zа-яіїєґё0-9]+/g, '');
-      }
+      var key = voiceKey;
       function studios(entries) {
         var rows = [], byKey = {};
         entries.forEach(function (e) {
@@ -2681,7 +2692,7 @@
     } catch (error) { log('button ' + error); }
   }
   // For checks from the PC in our own browser (the same engine and network rules as Lampa).
-  window.claudespaceAnitubeApi = {sources: SOURCES, matches: matches, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
+  window.claudespaceAnitubeApi = {voiceKey: voiceKey, sources: SOURCES, matches: matches, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
   function init() {
     try { animelibCheck(); setInterval(animelibCheck, 60000); } catch (e) {}
     // Lampa's settings: "Кіно UA" → sign in to AnimeLib (its login page has a bot check, ALTCHA, so it
