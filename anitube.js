@@ -402,7 +402,7 @@
     if (ep.maxHeight) return ep.maxHeight + 'p';
     try { return sessionStorage.getItem('cs_max_' + ep.frame) || ''; } catch (ignore) { return ''; }
   }
-  function parMax(h, ep, probe) {
+  function parMax(h, ep, probe, wanted) {
     if (!h || !h.levels || !h.levels.length) return;
     var top = 0;
     h.levels.forEach(function (level, i) {
@@ -410,7 +410,11 @@
       if ((level.height || 0) > (best.height || 0) ||
           (level.height === best.height && (level.bitrate || 0) > (best.bitrate || 0))) top = i;
     });
-    if (!probe && (h.autoLevelEnabled || (h.manualLevel !== top && h.nextLevel !== top))) h.nextLevel = top;
+    var choice = top;
+    if (wanted) h.levels.forEach(function (level, i) {
+      if (level.height === wanted && (h.levels[choice].height !== wanted || level.bitrate > h.levels[choice].bitrate)) choice = i;
+    });
+    if (!probe && (h.autoLevelEnabled || (h.manualLevel !== choice && h.nextLevel !== choice))) h.nextLevel = choice;
     var height = +h.levels[top].height;
     if (height > 0 && ep.maxHeight !== height) {
       ep.maxHeight = height;
@@ -508,62 +512,135 @@
   }
 
   function playParlorate(episodes, index, timelineFor, voiceTitle, onClose) {
-    var box = document.createElement('div'), hint = document.createElement('div'), frame, timer, hide, started, clicked, legacy, closed;
+    var box = document.createElement('div'), hint, frame, timer, hide, started, clicked, legacy, closed;
     box.id = 'cs-parlorate';
     box.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;background:black;z-index:2147483647';
-    var progress, menu = false, selected = 2, lastOK = 0;
-    hint.style.cssText = 'position:absolute;left:0;right:0;bottom:0;padding:84px 5% 4%;color:white;background:linear-gradient(transparent,rgba(6,10,18,.97) 38%);font:28px sans-serif;z-index:2';
-    hint.innerHTML = '<div style="display:flex;align-items:center"><strong style="flex:1;font-size:34px"></strong>' +
-      '<span style="background:#fff;color:#141923;padding:4px 11px;border-radius:6px;font-weight:bold"></span>' +
-      '<span style="margin-left:28px"></span></div><div style="padding:20px 0;cursor:pointer"><div style="height:8px;background:rgba(255,255,255,.34);border-radius:4px">' +
-      '<div style="height:8px;background:#4ecbff;border-radius:4px;width:0"></div></div></div>' +
-      '<div style="display:flex;justify-content:center;align-items:center"></div>';
-    var head = hint.children[0], track = hint.children[1], actions = hint.children[2];
-    var buttons = ['Попередня', '−10 с', 'Пауза', '+10 с', 'Наступна', 'Спочатку', 'До серій'];
-    var codes = [34, 37, 13, 39, 33, 36, 461];
-    var badge = document.createElement('div');
-    badge.style.cssText = 'position:absolute;top:3%;right:3%;background:rgba(0,0,0,.6);color:white;padding:5px 12px;border-radius:6px;font:24px sans-serif;z-index:2;pointer-events:none';
-    box.appendChild(badge);
+    var progress, menu = false, selected = 2, lastOK = 0, shown = false, popup, hls, wanted = 0, retry = 0;
+    var previous = Lampa.Controller.enabled().name;
+    var panel = Lampa.Template.get('player_panel');
+    hint = panel[0];
+    panel.find('.selector').removeClass('selector');
+    panel.css({zIndex: 2, color: 'white', background: 'linear-gradient(transparent,rgba(0,0,0,.91) 50%)', paddingTop: '4em'});
+    var body = panel.find('.player-panel__body'), track = panel.find('.player-panel__timeline')[0];
+    panel.find('.player-panel__mobile-visible').remove();
+    var left = panel.find('.player-panel__left').empty(), right = panel.find('.player-panel__right').empty();
+    var center = panel.find('.player-panel__center').empty();
+    var title = panel.find('.player-panel__apex-left-side'), status = panel.find('.player-panel__apex-right-side');
+    title.css({fontSize:'1.35em',whiteSpace:'nowrap',overflow:'hidden',display:'block',textOverflow:'ellipsis'});
+    status.css({opacity:0.85});
+    var now = panel.find('.player-panel__timenow'), total = panel.find('.player-panel__timeend');
+    var line = panel.find('.player-panel__position'), buffer = panel.find('.player-panel__peding');
+    var labels = ['Серії','Попередня','Пауза','Наступна','Спочатку','Якість','Закрити'];
+    var codes = [1001,34,13,33,36,1002,461], controls = [];
+    function icon(id) {
+      return '<svg><use xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#sprite-player-' + id + '"></use></svg>';
+    }
+    function path(d) {
+      return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="' + d + '"/></svg>';
+    }
+    var icons = [icon('playlist'),icon('prev'),icon('pause'),icon('next'),path('M3 4v6h6 M3 10a9 9 0 1 1 2 8'),'',path('M5 5l14 14M5 19L19 5')];
+    var group = $('<div class="player-panel__box-buttons"></div>').appendTo(left);
+    var endGroup = $('<div class="player-panel__box-buttons"></div>').appendTo(right);
+    var tip = $('<div></div>').css({textAlign:'center',height:'1.4em',marginTop:'.35em',opacity:0.9}).appendTo(body);
+    function disabled(i) { return i === 1 && !index || i === 3 && !episodes[index + 1]; }
+    function focus(i) {
+      selected = i;
+      controls.forEach(function (el, n) {
+        el.toggleClass('focus', menu && i === n).css('opacity',disabled(n) ? 0.28 : 1);
+        if (n === 2) el.css('background',menu && i === 2 ? '' : 'rgba(255,255,255,.13)');
+      });
+      $(track).toggleClass('focus', !menu);
+    }
+    labels.forEach(function (_, i) {
+      var el = $('<div class="button"></div>').html(icons[i]).css('cursor','pointer');
+      if (i === 2) el.css({fontSize:'1.4em',margin:'0 .35em'});
+      if (i === 5) el.addClass('player-panel__quality').css('text-transform','none');
+      el.appendTo(i === 0 ? group : i <= 3 ? center : endGroup);
+      el.on('mouseenter',function () { if (!popup && !disabled(i)) { menu = true; focus(i); show(); } });
+      el.on('click', function (e) {
+        e.stopPropagation();
+        if (!popup && !disabled(i) && Date.now() - lastOK > 300) command(codes[i]);
+      });
+      controls.push(el);
+    });
     box.appendChild(hint);
     document.body.appendChild(box);
+    var lastPaused, lastDraw = 0;
+    function text(el, value) { if (el[0].textContent !== value) el[0].textContent = value; }
     function paint(v) {
+      if (!shown) return;
       var ep = episodes[index], duration = v && isFinite(v.duration) && v.duration || 0;
+      var paused = !!(v && v.paused && duration);
       var quality = v && v.videoHeight ? v.videoHeight + 'p' : parQuality(ep);
-      badge.textContent = quality;
-      badge.style.display = quality && hint.style.display === 'none' ? 'block' : 'none';
-      if (hint.style.display === 'none') return;
-      head.children[0].textContent = ep.title + '  ·  ' + voiceTitle + (v && v.paused && duration ? '  ·  Пауза' : '');
-      head.children[1].textContent = quality || '…';
-      head.children[2].textContent = duration ? time(v.currentTime) + ' / ' + time(duration) : 'Завантаження…';
-      track.firstChild.firstChild.style.width = (duration ? Math.min(100, v.currentTime / duration * 100) : 0) + '%';
-      actions.children[2].textContent = v && v.paused ? 'Продовжити' : 'Пауза';
-      buttons.forEach(function (_, i) {
-        var el = actions.children[i], active = selected === i && (menu || i === 2);
-        el.style.background = active ? 'white' : 'rgba(255,255,255,.14)';
-        el.style.color = active ? '#101621' : 'white';
-        el.style.opacity = (i === 0 && !index || i === 4 && !episodes[index + 1]) ? '0.35' : '1';
-      });
+      text(title, ep.title + '  ·  ' + voiceTitle);
+      text(status, started ? (retry ? 'Повторне завантаження…' : 'Завантаження…') : paused ? 'Пауза' : '');
+      text(controls[5], quality || '…');
+      text(now, time(duration ? v.currentTime : 0));
+      text(total, duration ? time(duration) : '–:––');
+      line[0].style.width = (duration ? Math.min(100, v.currentTime / duration * 100) : 0) + '%';
+      var end = 0;
+      if (duration) for (var j = 0; j < v.buffered.length; j++) {
+        if (v.buffered.start(j) <= v.currentTime + 0.5) end = v.buffered.end(j);
+      }
+      buffer[0].style.width = (duration ? Math.min(100, end / duration * 100) : 0) + '%';
+      if (paused !== lastPaused) {
+        lastPaused = paused;
+        labels[2] = paused ? 'Продовжити' : 'Пауза';
+        controls[2].html(icon(paused ? 'play' : 'pause'));
+      }
+      text(tip, menu ? labels[selected] : '←  10 с  →     ·     OK  ' + labels[2] + '     ·     ↓  Меню');
     }
     function show() {
       clearTimeout(hide);
-      hint.style.display = 'block';
+      shown = true;
+      panel.addClass('panel--visible');
       paint(video());
       hide = setTimeout(function () {
         var v = video();
-        if (v && v.paused) return;
-        hint.style.display = 'none'; menu = false; selected = 2; paint(v);
-      }, 4800);
+        if (popup || started || v && v.paused) return;
+        shown = menu = false; focus(2);
+        panel.removeClass('panel--visible');
+      }, 4200);
     }
-    buttons.forEach(function (label, i) {
-      var el = document.createElement('div');
-      el.textContent = label;
-      el.style.cssText = 'margin:0 7px;padding:14px 21px;border-radius:9px;cursor:pointer;white-space:nowrap';
-      el.onmouseenter = function () { selected = i; menu = true; show(); };
-      el.onclick = function (e) { e.stopPropagation(); if (Date.now() - lastOK > 350) command(codes[i]); };
-      actions.appendChild(el);
-    });
+    function dismiss() {
+      if (popup) popup.el.remove();
+      popup = null;
+      show();
+    }
+    function choose(list, current, apply) {
+      if (!list.length) return;
+      var el = $('<div></div>').css({position:'absolute',right:selected === 0 ? 'auto' : '1.5em',left:selected === 0 ? '1.5em' : 'auto',bottom:'15em',width:'14em',padding:'.45em',
+        background:'rgba(22,24,28,.98)',borderRadius:'.6em',zIndex:4}).appendTo(box);
+      function draw() {
+        var first = Math.max(0, Math.min(popup.pos - 2, list.length - 5));
+        el.empty();
+        list.slice(first, first + 5).forEach(function (name, n) {
+          var i = n + first, active = i === popup.pos;
+          $('<div></div>').text((i === current ? '✓  ' : '') + name).css({padding:'.5em .8em',cursor:'pointer',
+            borderRadius:'.32em',background:active ? 'white' : '',color:active ? 'black' : 'white'})
+            .on('click',function (e) { e.stopPropagation(); dismiss(); apply(i); }).appendTo(el);
+        });
+      }
+      popup = {el:el, pos:Math.max(0,current), key:function (k) {
+        if (k === 13) { var i = popup.pos; dismiss(); apply(i); }
+        else if (k === 38 || k === 40) { popup.pos = (popup.pos + (k === 38 ? -1 : 1) + list.length) % list.length; draw(); }
+        else dismiss();
+      }};
+      draw(); show();
+    }
+    function qualities() {
+      if (!hls || !hls.levels) return;
+      var heights = [];
+      hls.levels.forEach(function (l) { if (l.height && heights.indexOf(l.height) < 0) heights.push(l.height); });
+      heights.sort(function (a,b) { return b-a; });
+      choose(heights.map(function (h) { return h + 'p'; }), heights.indexOf(wanted || heights[0]), function (i) {
+        wanted = heights[i];
+        parMax(hls, episodes[index], false, wanted);
+      });
+    }
     track.onclick = function (e) {
       e.stopPropagation();
+      if (popup) return dismiss();
       var v = video(), rect = track.getBoundingClientRect();
       if (v && isFinite(v.duration) && v.duration > 0) {
         progress.manual();
@@ -572,11 +649,15 @@
       }
       show();
     };
-    box.onmousemove = function () { show(); };
+    box.onmousemove = function () {
+      if (Date.now() - lastDraw > 180) { lastDraw = Date.now(); show(); }
+    };
     box.onclick = function (e) {
       e.stopPropagation();
-      if (e.target === box && Date.now() - lastOK > 350) { menu = false; selected = 2; command(13); }
+      if (popup) return dismiss();
+      if (e.target === box && Date.now() - lastOK > 350) { menu = false; focus(2); command(13); }
     };
+
     function flush() { if (progress) progress.flush(video()); }
 
     function close(error) {
@@ -589,14 +670,18 @@
       window.removeEventListener('keydown', key, true);
       document.removeEventListener('visibilitychange', visibility);
       if (box.parentNode) box.parentNode.removeChild(box);
+      Lampa.Controller.add('cs_parlorate', {});
+      if (Lampa.Controller.enabled().name === 'cs_parlorate') Lampa.Controller.toggle(previous);
       onClose();
       if (error) Lampa.Noty.show(error);
     }
-    function open(n) {
+    function open(n, again) {
       if (!episodes[n]) return close();
       flush();
       index = n;
-      menu = false; selected = 2;
+      if (popup) dismiss();
+      menu = false; focus(2); hls = null;
+      if (!again) { retry = 0; wanted = 0; }
       var timeline;
       try { timeline = timelineFor(episodes[n].number); } catch (ignore) {}
       progress = parProgress(timeline, true);
@@ -622,15 +707,17 @@
       var k = e.keyCode;
       if ([13,32,37,38,39,40,415,19,413,412,417,461,8,27,33,34].indexOf(k) < 0) return;
       e.preventDefault(); e.stopImmediatePropagation();
+      if (popup && k !== 413) { popup.key(k); return; }
       if (k === 461 || k === 8 || k === 27 || k === 413) return close();
       if (e.repeat && k !== 37 && k !== 39) return;
       if (k === 38 || k === 40) {
         menu = k === 40;
-        selected = 2;
+        focus(2);
         show(); return;
       }
       if (menu && (k === 37 || k === 39)) {
-        selected = (selected + (k === 37 ? -1 : 1) + buttons.length) % buttons.length;
+        do { selected = (selected + (k === 37 ? -1 : 1) + codes.length) % codes.length; } while (disabled(selected));
+        focus(selected);
         show(); return;
       }
       if (k === 13) {
@@ -642,6 +729,8 @@
     function command(k) {
       if (closed) return;
       if (k === 461) return close();
+      if (k === 1001) return choose(episodes.map(function (ep) { return ep.title; }), index, function (i) { if (i !== index) open(i); });
+      if (k === 1002) return qualities();
       if (k === 33 || k === 34) {
         var n = index + (k === 33 ? 1 : -1);
         if (episodes[n]) open(n);
@@ -656,7 +745,7 @@
         show();
         return;
       }
-      if (k === 36) { progress.manual(); v.currentTime = 0; flush(); v.play(); menu = false; selected = 2; }
+      if (k === 36) { progress.manual(); v.currentTime = 0; flush(); v.play(); menu = false; focus(2); }
       else if (k === 37 || k === 39 || k === 412 || k === 417) {
         if (isFinite(v.duration) && v.duration > 0) {
           progress.manual();
@@ -682,11 +771,25 @@
     }
     function tick() {
       if (closed) return;
+      // A cold webOS decoder can stall before the first frame. Retry once with the saved timeline.
+      if (started && !retry && Date.now() - started > 20000) {
+        var loading = video();
+        if (!loading || !loading.paused || !clicked) { retry = 1; return open(index, true); }
+      }
       if (started && Date.now() - started > 40000) return close('Parlorate не запустив відео. Спробуйте іншу озвучку.');
       try {
         var w = frame.contentWindow, d = w.document, ep = episodes[index];
         if (w.location.origin !== 'https://ceramet.net' || !w.playerData) return;
-        w.addEventListener('keydown', key, true);
+        if (!d.getElementById('cs-parlorate-ui')) {
+          var css = d.createElement('style');
+          css.id = 'cs-parlorate-ui';
+          css.textContent = '#app .video-js .playlistControlWrapper,#app .video-js .navigationArrow_wrapper,' +
+            '#app .video-js .vjs-big-play-button,#app .video-js .tapSeek-wrapper,#app .video-js .screenLock-wrapper,' +
+            '#app .video-js .complain-wrapper,#app .video-js .trailers-wrapper,.video-js .vjs-control-bar,.video-js .vjs-big-play-button,.video-js .vjs-poster,' +
+            '.video-js .vjs-loading-spinner,.video-js .vjs-title-bar,.video-js .vjs-mouse-display{display:none!important}';
+          d.head.appendChild(css);
+          w.addEventListener('keydown', key, true);
+        }
         filterAds(w);
         var skip = d.querySelector('.v-player__skip-after');
         if (skip && skip.offsetWidth) skip.click();
@@ -709,13 +812,20 @@
         progress.tick(v);
         if (v.ended) return open(index + 1);
         paint(v);
-        parMax(p.player.tech({IWillNotUseThisInPlugins:true}).hlsjs, ep);
-        if (started && v.videoHeight && v.currentTime > 0) {
+        hls = p.player.tech({IWillNotUseThisInPlugins:true}).hlsjs;
+        if (v.currentTime > 0 && !v.seeking && v.readyState >= 2) parMax(hls, ep, false, wanted);
+        if (started && v.videoHeight && v.currentTime > 0 && !v.seeking && v.readyState >= 2) {
           started = 0;
           show();
         }
       } catch (ignore) {}
     }
+    // Isolate the card underneath from Lampa's own Enter and navigation listeners.
+    Lampa.Controller.add('cs_parlorate', {
+      invisible: true, toggle: function () { Lampa.Controller.clear(); },
+      enter: function () {}, back: function () { if (popup) dismiss(); else close(); }
+    });
+    Lampa.Controller.toggle('cs_parlorate', true);
     window.addEventListener('pagehide', flush);
     window.addEventListener('keydown', key, true);
     document.addEventListener('visibilitychange', visibility);
