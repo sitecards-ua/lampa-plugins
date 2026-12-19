@@ -1867,6 +1867,26 @@
       } catch (e) {}
     });
   }
+  // Lampa's settings show whether we are signed in; signing out asks first ("Так, вийти" / "Ні").
+  function animelibLogout(done) {
+    var x = new XMLHttpRequest();
+    x.open('POST', HELPER + '/animelib/logout');
+    x.timeout = 3000;
+    x.onload = function () {
+      try { localStorage.removeItem(ANIMELIB_AUTH); } catch (e) {}
+      animelibSigned = false;
+      done(x.status === 204);
+    };
+    x.onerror = x.ontimeout = function () { done(false); };
+    x.send('');
+  }
+  function animelibSettingsPaint(login, logout) {
+    var signed = animelibSigned;
+    login.find('.settings-param__name').text(signed ? 'AnimeLib: увійдено ✓' : signed === false ? 'Увійти в AnimeLib' : 'AnimeLib: перевіряю вхід…');
+    login.find('.settings-param__descr').text(signed ? 'AnimeLib грає в 1080p. Натисніть, щоб увійти іншим акаунтом.' :
+      'Логін і пароль — один раз. Тоді в AnimeLib 1080p замість 720p.');
+    if (logout) logout.toggleClass('hide', !signed).toggleClass('selector', !!signed);
+  }
   function animelibLoginStart() {
     try {
       var bridge = new PalmServiceBridge();
@@ -2661,9 +2681,28 @@
       window.claudespaceKinoSettings = true;
       Lampa.SettingsApi.addComponent({component: 'cs_kino_ua', name: 'Кіно UA',
         icon: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 4h16v12H4zM8 18h8v2H8z"/></svg>'});
+      var loginItem, logoutItem;
+      function paint() { if (loginItem) animelibSettingsPaint(loginItem, logoutItem); }
       Lampa.SettingsApi.addParam({component: 'cs_kino_ua', param: {name: 'cs_animelib_login', type: 'button'},
         field: {name: 'Увійти в AnimeLib', description: 'Логін і пароль — один раз. Тоді в AnimeLib 1080p замість 720p.'},
+        onRender: function (item) {
+          loginItem = item; paint();
+          getJson(HELPER + '/animelib/auth', function (error, data) { if (!error && data) animelibSigned = !!data.signed; paint(); });
+        },
         onChange: animelibLoginStart});
+      Lampa.SettingsApi.addParam({component: 'cs_kino_ua', param: {name: 'cs_animelib_logout', type: 'button'},
+        field: {name: 'Вийти з AnimeLib', description: 'Тоді в AnimeLib знову 720p.'},
+        onRender: function (item) { logoutItem = item; paint(); },
+        onChange: function () {
+          var controller = Lampa.Controller.enabled().name;
+          Lampa.Select.show({title: 'Вийти з AnimeLib?', items: [{title: 'Ні', stay: true}, {title: 'Так, вийти'}],
+            onSelect: function (a) {
+              Lampa.Controller.toggle(controller);
+              if (a.stay) return;
+              animelibLogout(function (ok) { Lampa.Noty.show(ok ? 'Вийшли з AnimeLib' : 'Не вдалося вийти: помічник не відповідає'); paint(); });
+            },
+            onBack: function () { Lampa.Controller.toggle(controller); }});
+        }});
     } catch (e) { log('settings: ' + e); }
     // The episode row of online plugins ("prestige" look: still, title, episode name, progress).
     Lampa.Template.add('cs_anitube_item', '<div class="cs-anitube selector">' +
