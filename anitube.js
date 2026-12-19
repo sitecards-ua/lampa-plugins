@@ -624,18 +624,29 @@
       popup = null;
       show();
     }
-    function choose(list, current, apply) {
+    function choose(list, current, apply, series) {
       if (!list.length) return;
-      var el = $('<div></div>').css({position:'absolute',right:selected === 0 ? 'auto' : '1.5em',left:selected === 0 ? '1.5em' : 'auto',bottom:'15em',width:'14em',padding:'.45em',
+      var el = $('<div></div>').css({position:'absolute',right:series ? 'auto' : '1.5em',left:series ? '1.5em' : 'auto',bottom:'15em',width:'14em',padding:'.45em',
         background:'rgba(22,24,28,.98)',borderRadius:'.6em',zIndex:4}).appendTo(box);
+      var count, rows = [], first = 0;
+      if (series) {
+        var header = $('<div></div>').css({display:'flex',alignItems:'center',justifyContent:'space-between',
+          padding:'.4em .8em .65em',marginBottom:'.3em',borderBottom:'1px solid rgba(255,255,255,.2)'}).appendTo(el);
+        $('<span></span>').text('Серії').css('font-weight','600').appendTo(header);
+        count = $('<span></span>').css({opacity:.8,fontVariantNumeric:'tabular-nums'}).appendTo(header);
+      }
+      // Reuse the five visible rows and their click handlers on webOS.
+      list.slice(0, 5).forEach(function (_, n) {
+        rows.push($('<div></div>').css({padding:'.5em .8em',cursor:'pointer',borderRadius:'.32em'})
+          .on('click',function (e) { e.stopPropagation(); dismiss(); apply(first + n); }).appendTo(el));
+      });
       function draw() {
-        var first = Math.max(0, Math.min(popup.pos - 2, list.length - 5));
-        el.empty();
-        list.slice(first, first + 5).forEach(function (name, n) {
-          var i = n + first, active = i === popup.pos;
-          $('<div></div>').text((i === current ? '✓  ' : '') + name).css({padding:'.5em .8em',cursor:'pointer',
-            borderRadius:'.32em',background:active ? 'white' : '',color:active ? 'black' : 'white'})
-            .on('click',function (e) { e.stopPropagation(); dismiss(); apply(i); }).appendTo(el);
+        first = Math.max(0, Math.min(popup.pos - 2, list.length - rows.length));
+        if (count) text(count, (popup.pos + 1) + '/' + list.length);
+        rows.forEach(function (row, n) {
+          var i = first + n, active = i === popup.pos;
+          text(row, (i === current ? '✓  ' : '') + list[i]);
+          row.css({background:active ? 'white' : '',color:active ? 'black' : 'white'});
         });
       }
       popup = {el:el, pos:Math.max(0,current), key:function (k) {
@@ -759,7 +770,7 @@
     function command(k) {
       if (closed) return;
       if (k === 461) return close();
-      if (k === 1001) return choose(episodes.map(function (ep) { return ep.title; }), index, function (i) { if (i !== index) open(i); });
+      if (k === 1001) return choose(episodes.map(function (ep) { return ep.title; }), index, function (i) { if (i !== index) open(i); }, true);
       if (k === 1002) return qualities();
       if (k === 33 || k === 34) {
         var n = index + (k === 33 ? 1 : -1);
