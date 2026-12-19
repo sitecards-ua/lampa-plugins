@@ -269,30 +269,54 @@
     voices: function (item, done) {
       getJson(ANIMEON.api + '/player/' + item.id + '/translations', function (error, data) {
         if (error) return done(error);
-        var list = [];
+        var ashdi = [], moon = [];
         ((data && data.translations) || []).forEach(function (t) {
-          var tr = t.translation || {};
-          (t.player || []).forEach(function (p) {
-            if (!/^moon$/i.test(p.name)) return;
-            var subs = !!tr.isSub || /субтитр/i.test(tr.name);
-            list.push({title: tr.name + (subs && !/субтитр/i.test(tr.name) ? ' (субтитри)' : ''), subs: subs, load: function (ready) {
-              getJson(ANIMEON.api + '/player/' + item.id + '/episodes?take=1000&skip=-1&playerId=' + p.id + '&translationId=' + tr.id + '&includeAlternative=true', function (error, data) {
+          var tr = t.translation || {}, players = t.player || [];
+          var p = players.filter(function (entry) { return /^ashdi$/i.test(entry.name); })[0] ||
+                  players.filter(function (entry) { return /^moon$/i.test(entry.name); })[0];
+          if (!p || !p.id || !tr.id || !tr.name) return;
+          var useAshdi = /^ashdi$/i.test(p.name);
+          var subs = !!tr.isSub || /субтитр/i.test(tr.name);
+          var title = tr.name.trim();
+          (useAshdi ? ashdi : moon).push({
+            title: title + (subs && !/субтитр/i.test(title) ? ' (субтитри)' : ''), subs: subs,
+            load: function (ready) {
+              // Keep the selected studio and player for every episode.
+              var url = ANIMEON.api + '/player/' + item.id + '/episodes?take=1000&skip=-1&playerId=' +
+                p.id + '&translationId=' + tr.id + '&includeAlternative=' + (useAshdi ? 'false' : 'true');
+              getJson(url, function (error, data) {
                 if (error) return ready(error);
-                ready(null, ((data && data.episodes) || []).map(function (e) {
-                  return {title: e.episode + ' серія', number: e.episode, poster: e.poster, id: e.id};
-                }));
+                var episodes = ((data && data.episodes) || []).filter(function (e) {
+                  return e && e.id && isFinite(+e.episode) && e.episode != null;
+                }).map(function (e) {
+                  return {title: e.episode + ' серія', number: +e.episode, poster: e.poster, id: e.id, ashdi: useAshdi};
+                });
+                ready(null, inOrder(episodes));
               });
-            }});
+            }
           });
         });
-        done(null, list.sort(bySubs));
+        // A successful ASHDI probe must not make broken MOON-only voices appear playable.
+        done(null, (ashdi.length ? ashdi : moon).sort(bySubs));
       });
     },
     queries: function (n) { return [n.uk, n.en, n.original]; },
     stream: function (episode, done) {
       getJson(ANIMEON.api + '/player/' + episode.id + '/episode', function (error, data) {
         if (error) return done(error);
-        moonVariants(moonPage(data && data.videoUrl), done);
+        var page = data && data.videoUrl || '';
+        if (!episode.ashdi) return moonVariants(moonPage(page), done);
+        if (!/^https?:\/\/ashdi\.vip\/vod\/\d+\/?(?:\?|$)/i.test(page)) return done('AnimeON не дав посилання ASHDI');
+        ashdiPlaylist(page, function (error, master) {
+          if (error) return done(error);
+          if (typeof master !== 'string' || !/^https?:\/\/ashdi\.vip\/[^\s]+\.m3u8(?:\?|$)/i.test(master))
+            return done('AnimeON: немає плейлиста ASHDI');
+          // AnimeON masters advertise the actual variants. Use only the listed heights.
+          hlsVariants(ashdiHttp(master), function (error, url, qualities) {
+            if (error || !qualities) return done(error || 'AnimeON: немає якостей ASHDI');
+            done(null, url, qualities, true);
+          });
+        });
       });
     }
   };
@@ -970,6 +994,139 @@
   }
 
 
+  // LG 55UK6500, webOS 4. Inspect AVC metadata before letting the hardware decoder
+  // see a UHD stream. A failed start can freeze this TV before an error is delivered.
+  function animeSpsOK(bytes) {
+    if (bytes.length < 8 || (bytes[0] & 31) !== 7 || bytes[3] !== 51) return false;
+    var rbsp = [], bit = 0;
+    for (var n = 4; n < bytes.length; n++) {
+      if (bytes[n] === 3 && !bytes[n-1] && !bytes[n-2]) continue;
+      rbsp.push(bytes[n]);
+    }
+    function read() {
+      if (bit >= rbsp.length * 8) throw Error('short SPS');
+      return (rbsp[bit >> 3] >> (7 - (bit++ & 7))) & 1;
+    }
+    function ue() {
+      var zeros = 0, value = 1;
+      while (!read()) if (++zeros > 16) throw Error('invalid SPS');
+      while (zeros--) value = value * 2 + read();
+      return value - 1;
+    }
+    try {
+      ue(); // seq_parameter_set_id
+      if (bytes[1] === 100) {
+        if (ue() !== 1 || ue() || ue() || read() || read()) return false; // 8-bit 4:2:0
+      } else if (bytes[1] !== 77) return false;
+      if (ue() > 12 || ue() !== 0 || ue() > 12) return false;
+      var refs = ue();
+      // At 3840x2160 level 5.1 permits floor(184320 / 32400) = 5.
+      // Only four have played successfully here. Keep the untested case on HD.
+      return refs > 0 && refs <= 4 && !read() && ue() === 239 && ue() === 134 && read() === 1;
+    } catch (e) { return false; }
+  }
+
+  // Inspect one small range, or two when the MP4 index follows the media data.
+  function animeUhdProbe(url, done) {
+    var finished = false, active, deadline = Date.now() + 3500;
+    function finish(ok) { if (!finished) { finished = true; done(ok); } }
+    function range(start) {
+      if (Date.now() >= deadline) return finish(false);
+      var x = new XMLHttpRequest();
+      active = x;
+      x.open('GET', url);
+      x.responseType = 'arraybuffer';
+      x.timeout = Math.max(1, deadline - Date.now());
+      x.setRequestHeader('Range','bytes=' + start + '-' + (start + 8191));
+      x.onerror = x.ontimeout = x.onabort = function () { finish(false); };
+      x.onreadystatechange = function () {
+        if (x.readyState === 2 && x.status !== 206) {
+          x.abort(); finish(false);
+        }
+      };
+      x.onprogress = function (event) { if (event.loaded > 8192) { x.abort(); finish(false); } };
+      x.onload = function () {
+        if (finished || x.status !== 206 || !x.response || x.response.byteLength > 8192) return finish(false);
+        var a = new Uint8Array(x.response), d = new DataView(x.response);
+        var s = String.fromCharCode.apply(null, a), i = 0;
+        while (i + 8 <= a.length) {
+          var size = d.getUint32(i), tag = s.substr(i + 4, 4);
+          if (size < 8) break;
+          if (tag === 'mdat' && start === 0) return range(i + size);
+          if (tag === 'moov') {
+            var j = s.indexOf('stsd', i + 8), k = s.indexOf('avcC', j + 48);
+            if (j < 0 || s.substr(j + 16,4) !== 'avc1' || k < j + 48 || k + 12 > a.length ||
+                d.getUint16(j+44) !== 3840 || d.getUint16(j+46) !== 2160 || (a[k+9] & 31) !== 1) break;
+            var end = k + 12 + d.getUint16(k+10);
+            if (end > a.length || end > i + size || end > k - 4 + d.getUint32(k-4)) break;
+            return finish(animeSpsOK(a.subarray(k+12, end)));
+          }
+          i += size;
+        }
+        finish(false);
+      };
+      try { x.send(); } catch (e) { finish(false); }
+    }
+    range(0);
+    return function () {
+      if (finished) return;
+      finished = true;
+      if (active) active.abort();
+    };
+  }
+
+  var animeRejected = Object.create(null);
+  var animePassed = Object.create(null);
+  // This particular encode repeatedly failed even with the original HD-only player on LG.
+  function animeBadHD(v) {
+    return v && system && system.identifier === 'com.claudespace.lampa2' && /\/38883_1080\.mp4$/.test(v.href);
+  }
+  function animeCandidate(v) {
+    return system && system.identifier === 'com.claudespace.lampa2' && v && v.href &&
+      +v.quality === 2160 && +v.bitrate > 0 && +v.bitrate <= 7500 ?
+      HELPER + '/animelib/video?p=' + encodeURIComponent(v.href) : '';
+  }
+  function animeCheck(url, done) {
+    if (animeRejected[url]) return done(false);
+    if (animePassed[url]) return done(true);
+    return animeUhdProbe(url, function (ok) {
+      if (ok && !animeRejected[url]) animePassed[url] = true;
+      done(ok && !animeRejected[url]);
+    });
+  }
+  function animeLabel(voice, pending) {
+    if (!voice) return '';
+    var url = voice.uhd;
+    if (!url || animeRejected[url]) return voice.quality;
+    if (animePassed[url]) return '4K';
+    return pending && !voice.uhdChecked ? '…' : voice.quality;
+  }
+  function animeStartGuard(uhd, hd, qualities) {
+    var timer = setTimeout(clear, 30000);
+    function clear() {
+      clearTimeout(timer);
+      document.removeEventListener('error', check, true);
+      document.removeEventListener('playing', check, true);
+    }
+    function check(event) {
+      var v = event.target;
+      if (!v || v.tagName !== 'VIDEO' || (v.currentSrc || v.src) !== uhd) return;
+      clear();
+      if (event.type !== 'error') return;
+      var item = Lampa.Player.playdata();
+      if (!item || item.url !== uhd) return;
+      event.stopImmediatePropagation();
+      animeRejected[uhd] = true;
+      delete qualities['4K'];
+      item.url = hd;
+      item.quality = qualities;
+      v.src = hd;
+      v.play();
+    }
+    document.addEventListener('error', check, true);
+    document.addEventListener('playing', check, true);
+  }
+
   // animelib.org (Russian site): its JSON API through our helper (it wants the site's Referer); every
   // episode lists a Kodik player per voice-over team.
   var ANIMELIB = {
@@ -999,13 +1156,17 @@
             if ((p.player !== 'Kodik' && p.player !== 'Animelib') || !team || seen[team]) return;
             seen[team] = true;
             var subs = /субтитр/i.test(p.translation_type && p.translation_type.label);
-            // The quality is known from the first episode: AnimeLib's own player up to 1080p (see stream),
-            // Kodik 720p at most.
-            var top = 0, own = p.player === 'Animelib' && p.video && p.video.quality;
-            if (own) own.forEach(function (v) { if (v.quality <= 1080 && v.quality > top) top = v.quality; });
+            // Show the safe default until the selected episode's AVC header is checked.
+            var top = 0, uhd = '', own = p.player === 'Animelib' && p.video && p.video.quality;
+            if (own) own.forEach(function (v) {
+              if (!v || !v.href || animeBadHD(v)) return;
+              uhd = animeCandidate(v) || uhd;
+              if (+v.quality <= 1080 && +v.quality > top) top = +v.quality;
+            });
             // "Crunchyroll.Subtitles", "Kazoku Project|Субтитры": the site's own subtitle mark goes, ours stays.
             var shown = subs ? team.replace(/\s*[|.]?\s*(?:subtitles|субтитры|субтитри)\s*$/i, '') || team : team;
-            voices.push({title: shown + (subs ? ' (субтитри)' : ''), team: team, subs: subs, quality: top ? qualityName(top) : '720p',
+            var canCheck = top === 1080 || (top === 720 && own.some(animeBadHD));
+            voices.push({title: shown + (subs ? ' (субтитри)' : ''), team: team, subs: subs, uhd: canCheck ? uhd : '', quality: top ? qualityName(top) : '720p',
               episodes: episodes.map(function (e) { return {title: e.title, number: e.number, id: e.id, team: team, own: top >= 1000}; })});
           });
           done(null, voices.sort(bySubs));
@@ -1013,22 +1174,36 @@
       });
     },
     queries: function (n) { return [n.en, n.romaji, n.ru]; },
-    stream: function (episode, done) {
+    stream: function (episode, done, preview) {
       getJson(ANIMELIB.api + '/episodes/' + episode.id, function (error, data) {
         if (error) return done(error);
         var players = (((data && data.data) || {}).players || []).filter(function (p) { return p.team && p.team.name === episode.team; });
         var own = players.filter(function (p) { return p.player === 'Animelib' && p.video && p.video.quality && p.video.quality.length; })[0];
         if (own) {
-          // Through our helper (the files want a Referer). Up to 1080p: the 4K file (7.5 Mbit/s) made the
-          // TV restart Lampa (out of memory), 19.12.2026 — left for later.
-          var qualities = {}, url = '', top = 0;
+          var qualities = {}, url = '', top = 0, uhd = '';
           own.video.quality.forEach(function (v) {
-            if (v.quality > 1080) return;
+            if (!v || !v.href || animeBadHD(v) || !(+v.quality > 0)) return;
             var link = HELPER + '/animelib/video?p=' + encodeURIComponent(v.href);
+            uhd = animeCandidate(v) || uhd;
+            if (+v.quality > 1080) return;
             qualities[qualityName(v.quality)] = link;
-            if (v.quality <= 1080 && v.quality > top) { top = v.quality; url = link; }
+            if (+v.quality > top) { top = +v.quality; url = link; }
           });
-          return done(null, url || qualities[Object.keys(qualities)[0]], qualities);
+          if (url) {
+            if (preview || !uhd || (top !== 1080 && !(top === 720 && own.video.quality.some(animeBadHD))) || animeRejected[uhd] ||
+                !system || system.identifier !== 'com.claudespace.lampa2') return done(null, url, qualities);
+            return animeCheck(uhd, function (ok) {
+              if (!ok) return done(null, url, qualities);
+              // Lampa substitutes the global numeric default (1080) for an explicit
+              // URL. Use descriptive menu labels only on this verified UHD item.
+              var menu = {'4K': uhd};
+              Object.keys(qualities).forEach(function (q) {
+                menu[(q === '1080p' ? 'Full HD ' : q === '720p' ? 'HD ' : 'SD ') + q] = qualities[q];
+              });
+              animeStartGuard(uhd, url, menu);
+              done(null, uhd, menu);
+            });
+          }
         }
         var player = players.filter(function (p) { return p.player === 'Kodik' && p.src; })[0];
         if (!player) return done('у цієї серії немає озвучки ' + episode.team);
@@ -1093,7 +1268,7 @@
     }
   };
   // UAFlix (uafix.net, Ukrainian films and series): a DLE site; a title holds all its seasons, each
-  // episode is its own page with one player — ZetVideo (plain HLS, any origin) or ASHDI (fails here).
+  // An episode can embed its own VOD, ASHDI or a shared ZetVideo playlist for several voice-overs.
   // ZetVideo's page names the stream only with UAFlix's Referer, so our helper fetches it.
   var UAFLIX = {
     name: 'uaflix', title: 'UAFlix', site: 'https://uafix.net',
@@ -1111,9 +1286,8 @@
         done(null, out);
       }, 'do=search&subaction=search&story=' + encodeURIComponent(query));
     },
-    // One voice-over per season (the site names none), marked with its season for the screen's "Сезон"
-    // choice: each season's episodes come from one of its episode pages, which lists the whole season
-    // (the season page shows only the latest 20).
+    // Episode pages list the whole season (the season page shows only the latest 20).
+    // Prefer named voice-overs from the shared playlist, keep uncovered seasons lazy.
     voices: function (item, done) {
       request(item.id, function (error, page) {
         if (error) return done(error);
@@ -1122,8 +1296,56 @@
           var n = +(/sezon-(\d+)/.exec(a.getAttribute('href')) || [0, 0])[1];
           if (n) seasons.push({title: 'UAFlix', season: n, subs: false, load: function (ready) { UAFLIX.season(item.id, n, ready); }});
         });
-        if (seasons.length) return done(null, seasons);
-        done(null, [{title: 'UAFlix', subs: false, episodes: [{title: '1 серія', number: 1, page: item.id}]}]);
+        if (seasons.length) {
+          // Reuse the season lookup normally performed by probe. Leave other seasons lazy.
+          var first = seasons[0];
+          return first.load(function (err, eps, sample, url) {
+            if (err || !eps || !eps.length) return done(null, seasons);
+            first.episodes = eps;
+            function inspect(error, text) {
+              if (error) return done(null, seasons);
+              // Reuse the initial VOD/ASHDI iframe once, without retaining the entire page.
+              var player = /<iframe\b[^>]*\ssrc="https:\/\/(?:zetvideo\.net\/vod\/\d+|ashdi\.vip\/[^"]+)"[^>]*>/.exec(text);
+              if (player) eps[0].initialPlayer = player[0];
+              UAFLIX.playlist(text, function (list) {
+                var selected = list.filter(function (v) { return v.season === first.season; });
+                if (!selected.length) return done(null, seasons);
+                var out = [];
+                seasons.forEach(function (s) {
+                  var matches = list.filter(function (v) { return v.season === s.season; });
+                  out = out.concat(matches.length ? matches : [s]);
+                  if (s === first && matches.length) {
+                    var covered = {};
+                    matches.forEach(function (v) { v.episodes.forEach(function (e) { covered[e.number] = true; }); });
+                    if (eps.some(function (e) { return !covered[e.number]; })) out.push(first);
+                  }
+                });
+                done(null, out);
+              });
+            }
+            if (sample && url === eps[0].page) return inspect(null, sample);
+            request(eps[0].page, inspect);
+          });
+        }
+        var film = [{title: 'UAFlix', subs: false, episodes: [{title: '1 серія', number: 1, page: item.id}]}];
+        if (/zetvideo\.net\/vod\//.test(page)) return done(null, film);
+        UAFLIX.playlist(page, function (list) { done(null, list.length ? list : film); });
+      });
+    },
+    playlist: function (page, done) {
+      var frame = /<iframe\b[^>]*\ssrc\s*=\s*["']https:\/\/zetvideo\.net\/serial\/(\d+)\/?["']/i.exec(page);
+      if (!frame) return done([]);
+      request(HELPER + '/zetvideo/serial/' + frame[1], function (error, text) {
+        var match = !error && /\bfile\s*:\s*'(\[[\s\S]*?\])'/.exec(text), list = [];
+        if (match) {
+          try { list = playerjsVoices(match[1], 'UAFlix'); } catch (e) { list = []; }
+        }
+        done(list.filter(function (v) {
+          v.episodes = v.episodes.filter(function (ep) {
+            return /^https:\/\/zetvideo\.net\/[^\s"'<>]+\.m3u8(?:\?[^\s"'<>]*)?$/.test(ep.file);
+          });
+          return v.episodes.length;
+        }));
       });
     },
     season: function (title, n, ready) {
@@ -1144,18 +1366,32 @@
         if (!some.length) return ready(null, []);
         request(some[0].page, function (error, text) {
           var all = error ? [] : episodes(text);
-          ready(null, all.length > some.length ? all : some);
+          ready(null, all.length > some.length ? all : some, !error && text, some[0].page);
         });
       });
     },
     queries: function (n) { return [n.uk, n.en, n.original]; },
     stream: function (episode, done) {
-      request(episode.page, function (error, page) {
+      if (episode.file) return hlsVariants(episode.file, done);
+      function resolvePage(error, page) {
         if (error) return done(error);
         var zet = /<iframe[^>]+src="https:\/\/zetvideo\.net\/vod\/(\d+)/.exec(page);
         if (!zet) {
           var ashdi = /<iframe[^>]+src="(https:\/\/ashdi\.vip\/[^"]+)"/.exec(page);
-          if (!ashdi) return done('на сторінці немає плеєра');
+          if (!ashdi) {
+            if (!/zetvideo\.net\/serial\//.test(page)) return done('на сторінці немає плеєра');
+            var season = +(/\/season-(\d+)-episode-/.exec(episode.page) || [0, 1])[1];
+            return UAFLIX.playlist(page, function (voices) {
+              for (var i = 0; i < voices.length; i++) {
+                if (voices[i].season && voices[i].season !== season) continue;
+                var eps = voices[i].episodes;
+                for (var j = 0; j < eps.length; j++) {
+                  if (eps[j].number === episode.number) return hlsVariants(eps[j].file, done);
+                }
+              }
+              done(voices.length ? 'ZetVideo не має цієї серії' : 'список ZetVideo недоступний');
+            });
+          }
           return ashdiStream(ashdi[1].replace(/&amp;/g, '&'), done);
         }
         request(HELPER + '/zetvideo/vod/' + zet[1], function (error, text) {
@@ -1163,7 +1399,11 @@
           if (!file) return done(error || 'ZetVideo не дав відео');
           hlsVariants(file[1], done);
         });
-      });
+      }
+      var initial = episode.initialPlayer;
+      if (!initial) return request(episode.page, resolvePage);
+      delete episode.initialPlayer;
+      resolvePage(null, initial);
     }
   };
 
@@ -1807,7 +2047,7 @@
       var best = '';
       Object.keys(qualities || {}).forEach(function (q) { if (qualityRank(q) > qualityRank(best)) best = q; });
       done(error ? '' : best, error);
-    });
+    }, true);
   }
 
   // The card's names for searching and matching: its Ukrainian and original ones, plus from TMDB the
@@ -1978,12 +2218,14 @@
       (list || []).forEach(function (v) { if (v && v.episodes) queuePar(v.episodes[0], true); });
     }
     var keyHook = parKeyHook = function () {
+      if (cancelAnime) cancelAnime(true);
       if (destroyed || !cancelProbe || !activeEp) return;
       var ep = activeEp;
       cancelProbe(); cancelProbe = activeEp = null;
       queuePar(ep);
     };
     function runPar() {
+      if (cancelAnime) return queuePar();
       while (pendingPar.length && parQuality(pendingPar[0])) pendingPar.shift();
       if (destroyed || closeFrame || activeEp || !pendingPar.length) return;
       var ep = activeEp = pendingPar.shift();
@@ -2351,11 +2593,65 @@
       var same = titles.filter(function (x) { return (x.season || 1) === (t.season || 1); }).length;
       return same > 1 || !movie.name ? t.title : 'Сезон ' + (t.season || 1);
     }
+    // The voice menu describes episode one. Never probe every episode on card open.
+    var animeMenu = 0, animeTimer, cancelAnime;
+    function stopAnimeMenu() {
+      animeMenu++;
+      if (cancelAnime) { cancelAnime(false); cancelAnime = null; }
+      clearTimeout(animeTimer);
+    }
+    function checkAnimeRows(items) {
+      var generation = animeMenu;
+      var waiting = [];
+      items.forEach(function (item, i) {
+        var v = item.animeVoice;
+        if (v && v.uhd && !v.uhdChecked && !animePassed[v.uhd] && !animeRejected[v.uhd]) waiting.push(i);
+      });
+      function next() {
+        if (generation !== animeMenu || destroyed || !waiting.length) return;
+        if (activeEp || Date.now() - parLastKey < 850) { animeTimer = setTimeout(next, 900); return; }
+        var nodes = $('.selectbox-item'), pos = 0;
+        if (!nodes.length) return;
+        for (var n = 0; n < waiting.length; n++) {
+          var node = nodes[waiting[n]];
+          if (!node) continue;
+          var rect = node.getBoundingClientRect();
+          if (rect.bottom > 0 && rect.top < window.innerHeight) { pos = n; break; }
+        }
+        var index = waiting.splice(pos, 1)[0], item = items[index], voice = item.animeVoice;
+        var abort;
+        cancelAnime = function (resume) {
+          cancelAnime = null;
+          if (abort) abort();
+          if (resume) { waiting.unshift(index); animeTimer = setTimeout(next, 900); }
+        };
+        abort = animeCheck(voice.uhd, function () {
+          cancelAnime = null;
+          voice.uhdChecked = true;
+          if (destroyed || generation !== animeMenu) return;
+          if (animePassed[voice.uhd] && avail.animelib) {
+            avail.animelib.quality = '4K';
+            if (source === ANIMELIB && voices[voiceIndex] === voice) {
+              scroll.render().find('.cs-anitube__quality').first().text('4K');
+              _this.buildFilter();
+            }
+          }
+          item.subtitle = item.animeSubtitle();
+          var el = nodes.eq(index);
+          if ($.trim(el.find('.selectbox-item__title').text()) === item.title)
+            el.find('.selectbox-item__subtitle').text(item.subtitle);
+          if (waiting.length) animeTimer = setTimeout(next, 220);
+        });
+      }
+      if (waiting.length) animeTimer = setTimeout(next, 900);
+    }
     function pick(title, items, done) {
+      stopAnimeMenu();
       var was = Lampa.Controller.enabled().name;
       Lampa.Select.show({title: title, items: items,
-        onSelect: function (a) { Lampa.Controller.toggle(was); done(a); },
-        onBack: function () { Lampa.Controller.toggle(was); }});
+        onSelect: function (a) { stopAnimeMenu(); Lampa.Controller.toggle(was); done(a); },
+        onBack: function () { stopAnimeMenu(); Lampa.Controller.toggle(was); }});
+      checkAnimeRows(items);
     }
     // All sites' voice-overs of season S: [{src, title, voice}], best first (Ukrainian, then quality, then
     // the SOURCES order; subtitles last). Sites with a title per season load that title's voice-overs once.
@@ -2405,7 +2701,7 @@
     this.allButtons = function (sb, vb, now) {
       var S = now && now.season || (titles[titleIndex] ? titles[titleIndex].season || 1 : 1), list = allSeasons();
       sb.toggleClass('hide', !movie.name).find('div').text(String(S)).removeClass('hide');
-      var q = source === PARLORATE ? parVoiceQuality(now) : now && source === ANIMELIB && now.quality || avail[source.name] && avail[source.name].quality;
+      var q = source === PARLORATE ? parVoiceQuality(now) : now && source === ANIMELIB && animeLabel(now) || avail[source.name] && avail[source.name].quality;
       vb.removeClass('hide').find('div').text(now ? now.title : '').toggleClass('hide', !now);
       // "Сайт": where the chosen voice-over plays from; another site of the same voice-over is one press away.
       var wb = headButton('filter--cs-site', 'Сайт');
@@ -2423,7 +2719,7 @@
         return rows;
       }
       function where(e) {
-        var qq = e.src === PARLORATE ? parVoiceQuality(e.voice) : e.src === ANIMELIB && e.voice.quality || avail[e.src.name].quality;
+        var qq = e.src === PARLORATE ? parVoiceQuality(e.voice) : e.src === ANIMELIB && animeLabel(e.voice, true) || avail[e.src.name].quality;
         return shortSite(e.src) + (qq ? ' ' + qq : '');
       }
       function collect(n, done) { gather(n, done); }
@@ -2451,7 +2747,9 @@
             });
           };
           pick('Озвучка · сезон ' + S, rows.map(function (row) {
-            return {title: row.title + (row.entries.every(ruVoice) ? ' (рос.)' : ''), subtitle: row.entries.map(where).join(' · '), selected: !!now && key(now.title) === row.key, row: row};
+            var anime = row.entries.filter(function (e) { return e.src === ANIMELIB; })[0];
+            function subtitle() { return row.entries.map(where).join(' · '); }
+            return {title: row.title + (row.entries.every(ruVoice) ? ' (рос.)' : ''), subtitle: subtitle(), animeVoice: anime && anime.voice, animeSubtitle: subtitle, selected: !!now && key(now.title) === row.key, row: row};
           }), function (a) {
             var row = a.row;
             useEntry(row.entries[0]);
@@ -2466,7 +2764,9 @@
           var row = studios(entries).filter(function (r) { return now && r.key === key(now.title); })[0];
           if (!row) return Lampa.Noty.show('Цієї озвучки на інших сайтах немає');
           pick((now ? now.title : 'Озвучка') + ' — сайт', row.entries.map(function (e) {
-            return {title: e.src.title, subtitle: where(e).replace(shortSite(e.src), '').trim() || 'якість невідома', selected: e.src === source, entry: e};
+            function subtitle() { return where(e).replace(shortSite(e.src), '').trim() || 'якість невідома'; }
+            return {title: e.src.title, subtitle: subtitle(), animeVoice: e.src === ANIMELIB ? e.voice : null,
+              animeSubtitle: subtitle, selected: e.src === source, entry: e};
           }), function (b) { useEntry(b.entry); });
         });
       });
@@ -2488,6 +2788,12 @@
         });
       });
       vb.off('hover:enter').on('hover:enter', function () {
+        if (source === ANIMELIB) voiceItems.forEach(function (item) {
+          var v = voices[item.index];
+          item.animeVoice = v;
+          item.animeSubtitle = function () { return animeLabel(v, true); };
+          item.subtitle = item.animeSubtitle();
+        });
         pick('Озвучка', voiceItems, function (a) { filter.onSelect('filter', {stype: 'voice'}, a); });
       });
     };
@@ -2541,7 +2847,7 @@
           var date = e.air_date ? e.air_date.split('-').reverse().join('.') : '';
           var item = Lampa.Template.get('cs_anitube_item', {
             title: episode.title, name: e.name && !/^(серія|епізод|episode)\s*\d+$/i.test(e.name) ? e.name : '',
-            info: label(voice), time: [e.runtime ? e.runtime + ' хв' : '', date].filter(Boolean).join(' · '), quality: source === PARLORATE ? parQuality(episode) : voice.quality || ''
+            info: label(voice), time: [e.runtime ? e.runtime + ' хв' : '', date].filter(Boolean).join(' · '), quality: source === PARLORATE ? parQuality(episode) : source === ANIMELIB && index === 0 ? animeLabel(voice) : voice.quality || ''
           });
           var img = item.find('img')[0], src = e.still_path ? Lampa.TMDB.image('t/p/w300' + e.still_path) : episode.poster || still;
           if (src) {
@@ -2669,7 +2975,7 @@
     this.render = function () { return files.render(); };
     this.pause = function () {};
     this.stop = function () {};
-    this.destroy = function () { destroyed = true; if (parKeyHook === keyHook) parKeyHook = null; clearTimeout(probeDelay); if (cancelProbe) cancelProbe(); if (closeFrame) closeFrame(); files.destroy(); scroll.destroy(); };
+    this.destroy = function () { destroyed = true; stopAnimeMenu(); if (parKeyHook === keyHook) parKeyHook = null; clearTimeout(probeDelay); if (cancelProbe) cancelProbe(); if (closeFrame) closeFrame(); files.destroy(); scroll.destroy(); };
   }
 
   var BUTTON = '<div class="full-start__button selector view--cs-anitube">' +
