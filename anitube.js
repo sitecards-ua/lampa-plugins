@@ -30,6 +30,8 @@
   // address our helper takes.
   var MOON = /^https:\/\/moonanime\.(?:art|net)\/iframe\/([A-Za-z0-9_-]+)/;
   var CHOICE_KEY = 'cs_anitube_choice';
+  // "Усі джерела": the season and the voice-over are chosen among all sites at once (stays on once picked).
+  var ALL_KEY = 'cs_anitube_all';
   // A plain box, not an SVG: Lampa's styles stretch an SVG over the whole menu row.
   var UA_FLAG = '<span style="display:inline-block;width:1.2em;height:.8em;margin-left:.5em;vertical-align:middle;border-radius:.1em;' +
     'background:linear-gradient(#0057b7 50%,#ffd700 50%)"></span>';
@@ -1215,7 +1217,7 @@
     var name = movie.title || movie.name || '';
     var source = ANITUBE, titles = [], voices = [], titleIndex = 0, voiceIndex = 0, last = null, tmdb = {};
     var saved = (Lampa.Storage.get(CHOICE_KEY, '{}') || {})[movie.id] || {};
-    var avail = {}, destroyed = false, manualSearch = false;
+    var avail = {}, destroyed = false, manualSearch = false, allMode = !!Lampa.Storage.get(ALL_KEY, false);
 
     function remember() {
       var all = Lampa.Storage.get(CHOICE_KEY, '{}') || {};
@@ -1229,7 +1231,8 @@
       filter.onBack = function () { _this.start(); };
       filter.onSearch = function (value) { _this.look(source, value); };
       filter.onSelect = function (type, a, b) {
-        if (type === 'sort') { saved = {}; _this.look(SOURCES.filter(function (s) { return s.name === a.source; })[0] || source); }
+        if (type === 'sort' && a.source === 'all') { allMode = true; Lampa.Storage.set(ALL_KEY, true); _this.buildFilter(); }
+        else if (type === 'sort') { allMode = false; Lampa.Storage.set(ALL_KEY, false); saved = {}; _this.look(SOURCES.filter(function (s) { return s.name === a.source; })[0] || source); }
         if (type === 'filter') {
           if (a.stype === 'title') { titleIndex = b.index; voiceIndex = 0; saved.voice = ''; _this.loadVoices(); }
           if (a.stype === 'voice') { voiceIndex = b.index; remember(); _this.draw(); }
@@ -1341,7 +1344,7 @@
         var seasons = [];
         list.forEach(function (v) { if (v.season && seasons.indexOf(v.season) < 0) seasons.push(v.season); });
         if (!seasons.length) sure.forEach(function (t) { if (seasons.indexOf(t.season || 1) < 0) seasons.push(t.season || 1); });
-        function yes(quality) { return {state: 'yes', voices: distinct(list), quality: quality, seasons: movie.name ? seasons : []}; }
+        function yes(quality) { return {state: 'yes', voices: distinct(list), quality: quality, seasons: movie.name ? seasons : [], titles: sure, first: first, list: list}; }
         // A voice-over whose episode will not play here (UAFlix's ASHDI-only season) says nothing of the
         // quality: up to three are tried.
         var hasEpisodes = false;
@@ -1481,12 +1484,12 @@
       var listed = SOURCES.map(function (s, i) { return {s: s, i: i}; }).sort(function (a, b) { return rankOf(a.s) - rankOf(b.s) || height(b.s) - height(a.s) || a.i - b.i; });
       // A Ukrainian flag by the sites that have the title in Ukrainian (all but the Russian ones). Lampa puts
       // the title into its template as HTML; a drawn box, since colour emoji are not to be relied on here.
-      filter.set('sort', listed.map(function (x) {
+      filter.set('sort', [{title: 'Усі джерела', subtitle: 'сезон і озвучка — з усіх сайтів одразу', source: 'all', selected: allMode}].concat(listed.map(function (x) {
         var flag = !x.s.russian && rankOf(x.s) === 0 ? UA_FLAG : '';
-        return {title: x.s.title + flag, subtitle: availText(x.s), source: x.s.name, selected: x.s === source};
-      }));
+        return {title: x.s.title + flag, subtitle: availText(x.s), source: x.s.name, selected: !allMode && x.s === source};
+      })));
       var mine = avail[source.name];
-      filter.chosen('sort', [source.title + (mine && mine.quality ? ' · ' + mine.quality : '')]);
+      filter.chosen('sort', [(allMode ? 'Усі · ' : '') + source.title + (mine && mine.quality ? ' · ' + mine.quality : '')]);
       function group(title, stype, list, current) {
         return {title: title, subtitle: list[current] ? list[current].title : '', stype: stype,
           items: list.map(function (x, i) { return {title: x.title, selected: i === current, index: i}; })};
@@ -1534,8 +1537,78 @@
         onSelect: function (a) { Lampa.Controller.toggle(was); done(a); },
         onBack: function () { Lampa.Controller.toggle(was); }});
     }
+    // All sites' voice-overs of season S: [{src, title, voice}], best first (Ukrainian, then quality, then
+    // the SOURCES order; subtitles last). Sites with a title per season load that title's voice-overs once.
+    function allSeasons() {
+      var out = [];
+      SOURCES.forEach(function (s) { var a = avail[s.name]; if (a && a.state === 'yes') (a.seasons.length ? a.seasons : [1]).forEach(function (n) { if (out.indexOf(n) < 0) out.push(n); }); });
+      return out.sort(function (a, b) { return a - b; });
+    }
+    function gather(S, done) {
+      var out = [], left = 1, over = false;
+      function finish() {
+        if (over || --left) return;
+        over = true; clearTimeout(timer);
+        out.sort(function (a, b) {
+          return (a.src.russian ? 1 : 0) - (b.src.russian ? 1 : 0) || (a.voice.subs ? 1 : 0) - (b.voice.subs ? 1 : 0) ||
+            (qualityRank(avail[b.src.name].quality) || 900) - (qualityRank(avail[a.src.name].quality) || 900) || SOURCES.indexOf(a.src) - SOURCES.indexOf(b.src);
+        });
+        done(out);
+      }
+      var timer = setTimeout(function () { left = 1; finish(); }, 12000);
+      function add(src, title, list) {
+        var seen = {};
+        (list || []).forEach(function (v) {
+          if (!(v.episodes ? v.episodes.length : v.load) || seen[v.title]) return;
+          if (v.season && (v.season || 1) !== S) return;
+          seen[v.title] = true; out.push({src: src, title: title, voice: v});
+        });
+      }
+      SOURCES.forEach(function (src) {
+        var a = avail[src.name];
+        if (!a || a.state !== 'yes' || !a.titles) return;
+        if (a.list.some(function (v) { return v.season; })) return add(src, a.first, a.list);
+        var t = movie.name ? sortTitles(a.titles).filter(function (x) { return (x.season || 1) === S; })[0] : a.first;
+        if (!t) return;
+        if (t === a.first) return add(src, t, a.list);
+        if (t.probedVoices) return add(src, t, t.probedVoices);
+        left++;
+        src.voices(t, function (error, list) { if (!error && list) { t.probedVoices = list; add(src, t, list); } finish(); });
+      });
+      finish();
+    }
+    function useEntry(e) {
+      source = e.src;
+      saved = {source: e.src.name, title: String(e.title.id), voice: e.voice.title, season: e.voice.season};
+      _this.useTitles(avail[e.src.name].titles);
+    }
+    this.allButtons = function (sb, vb, now) {
+      var S = now && now.season || (titles[titleIndex] ? titles[titleIndex].season || 1 : 1), list = allSeasons();
+      sb.toggleClass('hide', !movie.name).find('div').text(String(S)).removeClass('hide');
+      vb.removeClass('hide').find('div').text(now ? now.title : '').toggleClass('hide', !now);
+      function collect(n, done) { Lampa.Noty.show('Збираю озвучки з усіх сайтів…'); gather(n, done); }
+      sb.off('hover:enter').on('hover:enter', function () {
+        pick('Сезон', list.map(function (n) { return {title: 'Сезон ' + n, selected: n === S, season: n}; }), function (a) {
+          collect(a.season, function (entries) {
+            if (!entries.length) return Lampa.Noty.show('Сезон ' + a.season + ': озвучок не знайдено');
+            var same = entries.filter(function (e) { return now && e.voice.title === now.title; })[0];
+            useEntry(same || entries[0]);
+          });
+        });
+      });
+      vb.off('hover:enter').on('hover:enter', function () {
+        collect(S, function (entries) {
+          if (!entries.length) return Lampa.Noty.show('Озвучок не знайдено');
+          pick('Озвучка · сезон ' + S, entries.map(function (e, i) {
+            var q = avail[e.src.name].quality;
+            return {title: e.voice.title, subtitle: e.src.title + (q ? ' · ' + q : '') + (e.src.russian ? ' · рос.' : ''), selected: e.src === source && now && e.voice.title === now.title, entry: e};
+          }), function (a) { useEntry(a.entry); });
+        });
+      });
+    };
     this.headButtons = function (seasons, now) {
       var sb = headButton('filter--cs-season', 'Сезон'), vb = headButton('filter--cs-voice', 'Озвучка');
+      if (allMode) return this.allButtons(sb, vb, now);
       var seasonItems = seasons.length ? seasons.map(function (s) { return {title: 'Сезон ' + s, selected: now && now.season === s, season: s}; })
         : titles.map(function (t, i) { return {title: titleLabel(t, i), subtitle: titleLabel(t, i) !== t.title ? t.title : '', selected: i === titleIndex, index: i}; });
       var seasonNow = seasons.length ? (now ? 'Сезон ' + now.season : '') : titles[titleIndex] ? titleLabel(titles[titleIndex], titleIndex) : '';
