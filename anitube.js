@@ -426,10 +426,12 @@
     var best = 0;
     (voice && voice.episodes || []).forEach(function (ep) { if (ep.maxHeight) best = Math.max(best, ep.maxHeight); });
     if (!best && voice && voice.episodes && voice.episodes.length) best = parseInt(parQuality(voice.episodes[0]), 10) || 0;
-    return best ? best + 'p' : (voice && voice.episodes && voice.episodes[0].checked ? '—' : '…');
+    // Only a quality we checked: an unchecked voice shows none (it used to be "…", which never went away
+    // for the voices not opened, since only the open one is checked).
+    return best ? best + 'p' : '';
   }
   function shortSite(src) {
-    return src === PARLORATE ? 'Yummy (P)' : src === YUMMY ? 'Yummy' : src.title;
+    return src === PARLORATE ? 'Parlorate' : src === YUMMY ? 'Yummy' : src.title;
   }
   function ruVoice(e) { return e.src.russian && !/\(UA\)|\bUKR\b|укр/i.test(e.voice.title); }
 
@@ -2278,7 +2280,7 @@
         return {title: x.s.title + flag, subtitle: availText(x.s), source: x.s.name, selected: !allMode && x.s === source};
       })));
       var mine = avail[source.name];
-      filter.chosen('sort', [allMode ? 'Усі' : source === PARLORATE ? shortSite(source) + ' ' + parVoiceQuality(voices[voiceIndex]) : source.title + (mine && mine.quality ? ' · ' + mine.quality : '')]);
+      filter.chosen('sort', [allMode ? 'Усі' : source === PARLORATE ? $.trim(shortSite(source) + ' ' + parVoiceQuality(voices[voiceIndex])) : source.title + (mine && mine.quality ? ' · ' + mine.quality : '')]);
       function group(title, stype, list, current) {
         return {title: title, subtitle: list[current] ? list[current].title : '', stype: stype,
           items: list.map(function (x, i) { return {title: x.title, selected: i === current, index: i}; })};
