@@ -1587,7 +1587,9 @@
       sb.toggleClass('hide', !movie.name).find('div').text(String(S)).removeClass('hide');
       var q = avail[source.name] && avail[source.name].quality;
       vb.removeClass('hide').find('div').text(now ? now.title : '').toggleClass('hide', !now);
-      vb.find('span').text('Озвучка · ' + source.title + (q ? ' ' + q : ''));
+      // "Сайт": where the chosen voice-over plays from; another site of the same voice-over is one press away.
+      var wb = headButton('filter--cs-site', 'Сайт');
+      wb.removeClass('hide').find('div').text(source.title + (q ? ' ' + q : '')).removeClass('hide');
       // One row per studio: the same voice-over on several sites ("Amanogawa" on Mikai, AnimeUA, AnimeON)
       // is one row; picking it asks "Звідки" when there is a choice.
       function key(title) {
@@ -1621,21 +1623,27 @@
             return {title: row.title, subtitle: row.entries.map(where).join(' · '), selected: !!now && key(now.title) === row.key, row: row};
           }), function (a) {
             var row = a.row;
-            if (row.entries.length === 1) return useEntry(row.entries[0]);
-            setTimeout(function () {
-              // First "Найкраще" (the best site, focused): OK twice plays it; below — each site to pick.
-              pick(row.title + ' — звідки', [{title: 'Найкраще — ' + where(row.entries[0]), subtitle: 'вибрати сайт автоматично', selected: true, entry: row.entries[0]}].concat(row.entries.map(function (e) {
-                return {title: e.src.title, subtitle: where(e).replace(e.src.title, '').trim() || 'якість невідома', entry: e};
-              })), function (b) { useEntry(b.entry); });
-            }, 50);
+            useEntry(row.entries[0]);
           });
+        });
+      });
+      this.siteButton(S, now, collect, key, studios, where);
+    };
+    this.siteButton = function (S, now, collect, key, studios, where) {
+      filter.render().find('.filter--cs-site').off('hover:enter').on('hover:enter', function () {
+        collect(S, function (entries) {
+          var row = studios(entries).filter(function (r) { return now && r.key === key(now.title); })[0];
+          if (!row) return Lampa.Noty.show('Цієї озвучки на інших сайтах немає');
+          pick((now ? now.title : 'Озвучка') + ' — сайт', row.entries.map(function (e) {
+            return {title: e.src.title, subtitle: where(e).replace(e.src.title, '').trim() || 'якість невідома', selected: e.src === source, entry: e};
+          }), function (b) { useEntry(b.entry); });
         });
       });
     };
     this.headButtons = function (seasons, now) {
       var sb = headButton('filter--cs-season', 'Сезон'), vb = headButton('filter--cs-voice', 'Озвучка');
       if (allMode) return this.allButtons(sb, vb, now);
-      vb.find('span').text('Озвучка');
+      filter.render().find('.filter--cs-site').addClass('hide');
       var seasonItems = seasons.length ? seasons.map(function (s) { return {title: 'Сезон ' + s, selected: now && now.season === s, season: s}; })
         : titles.map(function (t, i) { return {title: titleLabel(t, i), subtitle: titleLabel(t, i) !== t.title ? t.title : '', selected: i === titleIndex, index: i}; });
       var seasonNow = seasons.length ? (now ? 'Сезон ' + now.season : '') : titles[titleIndex] ? titleLabel(titles[titleIndex], titleIndex) : '';
@@ -1867,7 +1875,8 @@
       '.cs-head .simple-button--filter{flex-direction:column;align-items:flex-start;justify-content:center;padding-top:.3em;padding-bottom:.3em}' +
       '.cs-head .simple-button--filter>span{font-size:.62em;opacity:.55;line-height:1.15;margin:0}' +
       '.cs-head .simple-button--filter>div{background:none!important;padding:0!important;margin:0!important;font-size:1.3em;line-height:1.2;max-width:15em;width:auto;flex-shrink:0;color:inherit}' +
-      '.cs-head .filter--filter>span{font-size:1.6em;opacity:1;line-height:1}.cs-head .filter--filter>div{display:none}' +
+      // The old "Фільтр" only repeats the Сезон/Озвучка buttons (other titles of a site are in "Сезон"): hidden.
+      '.cs-head .filter--filter{display:none!important}' +
       // The Logo Title plugin sets only a logo's width: a tall one pushes the card's buttons off the screen.
       '.full-start-new__title img{max-height:21vh;object-fit:contain;object-position:left center}' +
       // Lampa keeps the poster at the bottom of the block: beside a tall block it hangs low.
