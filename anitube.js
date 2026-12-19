@@ -440,6 +440,14 @@
   }
 
   // Use the embedded player's manifest loader, without starting segment loads or playback.
+  function releaseParFrame(f) {
+    if (!f) return;
+    try {
+      var el = f.contentDocument.querySelector('.video-js');
+      if (el && el.player && el.player.dispose) el.player.dispose();
+    } catch (ignore) {}
+    if (f.parentNode) f.parentNode.removeChild(f);
+  }
   function readParLevels(ep, done) {
     var f = document.createElement('iframe'), legacy = false, requested = false, end = Date.now() + 14000;
     f.style.cssText = 'position:fixed;left:-900px;width:600px;height:330px;pointer-events:none';
@@ -449,7 +457,7 @@
     document.body.appendChild(f);
     function stop() {
       clearInterval(timer);
-      if (f.parentNode) f.parentNode.removeChild(f);
+      releaseParFrame(f);
     }
     function finish() { stop(); done(); }
     var timer = setInterval(function () {
@@ -556,7 +564,7 @@
       if (i === 2) el.css({fontSize:'1.4em',margin:'0 .35em'});
       if (i === 5) el.addClass('player-panel__quality').css('text-transform','none');
       el.appendTo(i === 0 ? group : i <= 3 ? center : endGroup);
-      el.on('mouseenter',function () { if (!popup && !disabled(i)) { menu = true; focus(i); show(); } });
+      el.on('mousemove',function () { if (!popup && !disabled(i) && (!menu || selected !== i)) { menu = true; focus(i); show(); } });
       el.on('click', function (e) {
         e.stopPropagation();
         if (!popup && !disabled(i) && Date.now() - lastOK > 300) command(codes[i]);
@@ -592,11 +600,20 @@
     }
     function show() {
       clearTimeout(hide);
+      // Defer extra segment parsing while browsing buttons, but keep a safety buffer.
+      if (hls && hls.config && menu) {
+        hls.config.maxBufferLength = 10;
+        hls.config.maxMaxBufferLength = 12;
+      }
       shown = true;
       panel.addClass('panel--visible');
       paint(video());
       hide = setTimeout(function () {
         var v = video();
+        if (hls && hls.config) {
+          hls.config.maxBufferLength = 20;
+          hls.config.maxMaxBufferLength = 32;
+        }
         if (popup || started || v && v.paused) return;
         shown = menu = false; focus(2);
         panel.removeClass('panel--visible');
@@ -668,7 +685,9 @@
       clearInterval(timer);
       clearTimeout(hide);
       window.removeEventListener('keydown', key, true);
+      window.removeEventListener('keyup', releaseArrow, true);
       document.removeEventListener('visibilitychange', visibility);
+      releaseParFrame(frame); frame = hls = null;
       if (box.parentNode) box.parentNode.removeChild(box);
       Lampa.Controller.add('cs_parlorate', {});
       if (Lampa.Controller.enabled().name === 'cs_parlorate') Lampa.Controller.toggle(previous);
@@ -685,7 +704,7 @@
       var timeline;
       try { timeline = timelineFor(episodes[n].number); } catch (ignore) {}
       progress = parProgress(timeline, true);
-      if (frame) box.removeChild(frame);
+      releaseParFrame(frame);
       frame = document.createElement('iframe');
       frame.tabIndex = -1;
       frame.style.cssText = 'width:100%;height:100%;border:0;pointer-events:none';
@@ -703,8 +722,19 @@
     }
     function visibility() { if (document.hidden) close(); }
     function time(t) { return Math.floor(t / 60) + ':' + ('0' + Math.floor(t % 60)).slice(-2); }
+    // webOS may drop a keydown while the main thread is busy but still send keyup.
+    // Recover only navigation in the button row. Never synthesize OK, Back or seeks.
+    var arrows = {};
+    function releaseArrow(e) {
+      var code = e.keyCode;
+      if (code !== 37 && code !== 39) return;
+      var handled = arrows[code];
+      arrows[code] = false;
+      if (!handled && menu && !popup && !closed) key(e);
+    }
     function key(e) {
       var k = e.keyCode;
+      if (e.type === 'keydown' && (k === 37 || k === 39)) arrows[k] = true;
       if ([13,32,37,38,39,40,415,19,413,412,417,461,8,27,33,34].indexOf(k) < 0) return;
       e.preventDefault(); e.stopImmediatePropagation();
       if (popup && k !== 413) { popup.key(k); return; }
@@ -786,9 +816,10 @@
           css.textContent = '#app .video-js .playlistControlWrapper,#app .video-js .navigationArrow_wrapper,' +
             '#app .video-js .vjs-big-play-button,#app .video-js .tapSeek-wrapper,#app .video-js .screenLock-wrapper,' +
             '#app .video-js .complain-wrapper,#app .video-js .trailers-wrapper,.video-js .vjs-control-bar,.video-js .vjs-big-play-button,.video-js .vjs-poster,' +
-            '.video-js .vjs-loading-spinner,.video-js .vjs-title-bar,.video-js .vjs-mouse-display{display:none!important}';
+            '#app .video-js .skip-wrap,.video-js .skip-screen,.video-js .vjs-loading-spinner,.video-js .vjs-title-bar,.video-js .vjs-mouse-display{display:none!important}';
           d.head.appendChild(css);
           w.addEventListener('keydown', key, true);
+          w.addEventListener('keyup', releaseArrow, true);
         }
         filterAds(w);
         var skip = d.querySelector('.v-player__skip-after');
@@ -812,7 +843,15 @@
         progress.tick(v);
         if (v.ended) return open(index + 1);
         paint(v);
-        hls = p.player.tech({IWillNotUseThisInPlugins:true}).hlsjs;
+        var engine = p.player.tech({IWillNotUseThisInPlugins:true}).hlsjs;
+        if (engine && engine !== hls && engine.config) {
+          // Keep segment allocations small on webOS 4. Leave stream resolution unchanged.
+          engine.config.maxBufferLength = 20;
+          engine.config.maxMaxBufferLength = 32;
+          engine.config.maxBufferSize = 8000000;
+          engine.config.backBufferLength = 12;
+        }
+        hls = engine;
         if (v.currentTime > 0 && !v.seeking && v.readyState >= 2) parMax(hls, ep, false, wanted);
         if (started && v.videoHeight && v.currentTime > 0 && !v.seeking && v.readyState >= 2) {
           started = 0;
@@ -828,6 +867,7 @@
     Lampa.Controller.toggle('cs_parlorate', true);
     window.addEventListener('pagehide', flush);
     window.addEventListener('keydown', key, true);
+    window.addEventListener('keyup', releaseArrow, true);
     document.addEventListener('visibilitychange', visibility);
     open(index);
     timer = setInterval(tick, 500);
@@ -1798,13 +1838,17 @@
     var saved = (Lampa.Storage.get(CHOICE_KEY, '{}') || {})[movie.id] || {};
     var avail = {}, destroyed = false, manualSearch = false, allMode = !!Lampa.Storage.get(ALL_KEY, false);
 
-    var cancelProbe, pendingPar = [], activeEp, updateVoices;
-    function queuePar(ep, priority) {
+    var cancelProbe, pendingPar = [], activeEp, updateVoices, probeDelay;
+    // Each hidden player loads a separate JS bundle. Probe only the settled selection.
+    function queuePar(ep) {
+      clearTimeout(probeDelay);
+      pendingPar.length = 0;
       if (!ep || ep === activeEp || ep.checked || parQuality(ep)) return;
-      var pos = pendingPar.indexOf(ep);
-      if (pos >= 0) pendingPar.splice(pos, 1);
-      if (priority) pendingPar.unshift(ep); else pendingPar.push(ep);
-      runPar();
+      probeDelay = setTimeout(function () {
+        if (destroyed || closeFrame || source !== PARLORATE || parQuality(ep)) return;
+        pendingPar.push(ep);
+        runPar();
+      }, 800);
     }
     function runPar() {
       if (destroyed || closeFrame || activeEp || !pendingPar.length) return;
@@ -1833,7 +1877,7 @@
       if (!voice || !voice.episodes) return;
       scroll.render().find('.cs-anitube__quality').each(function (i) {
         var ep = voice.episodes[i];
-        if (ep) $(this).text(parQuality(ep) || (ep.checked ? '—' : '…'));
+        if (ep) $(this).text(parQuality(ep) || (ep.checked ? '—' : ''));
       });
     }
 
@@ -1909,8 +1953,6 @@
           if (!found[i]) found[i] = null;
           show();
           avail[src.name] = state;
-          if (src === PARLORATE && state.list && !destroyed)
-            state.list.forEach(function (v) { queuePar(v.episodes[0], true); });
           if (!destroyed) { _this.buildFilter(); refreshMenu(src); }
           finished();
           worker();
@@ -2359,7 +2401,7 @@
           var date = e.air_date ? e.air_date.split('-').reverse().join('.') : '';
           var item = Lampa.Template.get('cs_anitube_item', {
             title: episode.title, name: e.name && !/^(серія|епізод|episode)\s*\d+$/i.test(e.name) ? e.name : '',
-            info: label(voice), time: [e.runtime ? e.runtime + ' хв' : '', date].filter(Boolean).join(' · '), quality: source === PARLORATE ? parQuality(episode) || '…' : voice.quality || ''
+            info: label(voice), time: [e.runtime ? e.runtime + ' хв' : '', date].filter(Boolean).join(' · '), quality: source === PARLORATE ? parQuality(episode) : voice.quality || ''
           });
           var img = item.find('img')[0], src = e.still_path ? Lampa.TMDB.image('t/p/w300' + e.still_path) : episode.poster || still;
           if (src) {
@@ -2369,11 +2411,11 @@
           }
           try { item.find('.cs-anitube__timeline').append(Lampa.Timeline.render(Lampa.Timeline.view(hash(episode.number)))); } catch (error) {}
           item.on('hover:enter', function () { _this.play(index); });
-          item.on('hover:focus', function (ev) { last = ev.target; if (source === PARLORATE) queuePar(episode, true); scroll.update($(ev.target), true); });
+          item.on('hover:focus', function (ev) { last = ev.target; if (source === PARLORATE) queuePar(episode); scroll.update($(ev.target), true); });
           scroll.append(item);
         });
         _this.loading(false);
-        if (source === PARLORATE) voice.episodes.slice(0, 12).forEach(function (ep) { queuePar(ep); });
+        if (source === PARLORATE) queuePar(voice.episodes[0]);
         if (source !== PARLORATE && voice.quality === undefined) {
           voice.quality = '';
           qualityOf(source, voice.episodes[0], function (label) {
@@ -2391,7 +2433,8 @@
     this.play = function (index) {
       var voice = voices[voiceIndex], src = source;
       if (src === PARLORATE) {
-        if (cancelProbe) { cancelProbe(); pendingPar.unshift(activeEp); cancelProbe = activeEp = null; }
+        clearTimeout(probeDelay); pendingPar.length = 0;
+        if (cancelProbe) { cancelProbe(); cancelProbe = activeEp = null; }
         var currentSeason = season();
         var timelineFor = function (number) {
           var meta = Lampa.Timeline.link && Lampa.Timeline.link(movie, currentSeason, number);
@@ -2486,7 +2529,7 @@
     this.render = function () { return files.render(); };
     this.pause = function () {};
     this.stop = function () {};
-    this.destroy = function () { destroyed = true; if (cancelProbe) cancelProbe(); if (closeFrame) closeFrame(); files.destroy(); scroll.destroy(); };
+    this.destroy = function () { destroyed = true; clearTimeout(probeDelay); if (cancelProbe) cancelProbe(); if (closeFrame) closeFrame(); files.destroy(); scroll.destroy(); };
   }
 
   var BUTTON = '<div class="full-start__button selector view--cs-anitube">' +
