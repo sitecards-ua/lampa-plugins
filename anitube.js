@@ -9,7 +9,7 @@
 // remembered per title. A site's result is taken only when its name and year match the card (names
 // include TMDB's English and alternative titles); the viewer's own search lists results to pick from.
 // Players: MOON (AniTube, AnimeON) — our helper reads each episode's signed HLS stream out of MOON's page;
-// Kodik (AnimeLib, YummyAnime, YummyAni) — its HLS links are read as online_mod does; ZetVideo (UAFlix), HDVB (Eneyida, UASerials), BambooUA, Unimay — plain HLS; Tortuga (Serialno, Mikai) — its own script reads the playlist. ASHDI fails on this TV's 2018
+// Kodik (AnimeLib, YummyAnime, YummyAni) — its HLS links are read as online_mod does; ZetVideo (UAFlix), HDVB (Eneyida, UASerials), BambooUA, Unimay — plain HLS; Tortuga (Serialno, Mikai) — its own script reads the playlist. ASHDI (AnimeUA, AniTube's fallback) — over plain http, its https certificate being unknown to this TV's 2018
 // certificates and FENIX does not start here. A new site is one more entry in SOURCES. ES5 for Chromium 53.
 (function () {
   'use strict';
@@ -494,24 +494,40 @@
   }
   // The stream of an ASHDI player address, for the TV's own player (done's 4th argument): a series'
   // address names its season and episode, which are looked up by number; else a film's first stream.
+  // ASHDI's https certificate (SSL.com 2022) is unknown to this 2018 TV, but ASHDI serves its player
+  // pages, playlists and segments over plain http too (19.12.2026): everything goes there by http.
+  function ashdiHttp(address) { return String(address).replace(/^https:\/\//, 'http://'); }
+  // The Playerjs playlist of an ASHDI player page: a JSON list (series) or one address (film).
+  function ashdiPlaylist(address, done) {
+    request(ashdiHttp(address).split('?')[0], function (error, page) {
+      if (error) return done(error);
+      var file = /\bfile:\s*'(\[[\s\S]*?\])'/.exec(page) || /\bfile:\s*"([^"]+)"/.exec(page) || /\bfile:\s*'([^']+)'/.exec(page);
+      if (!file) return done('ASHDI не дав відео');
+      if (!/^\s*\[/.test(file[1])) return done(null, file[1]);
+      try { done(null, JSON.parse(file[1])); } catch (e) { done('ASHDI: незрозумілий плейлист'); }
+    });
+  }
+  // An ASHDI master over http lists its variants all as 480; each quality is its own folder after /hls/.
+  function ashdiHls(master, done) {
+    var m = ashdiHttp(master), q = {};
+    if (!/\/hls\/[^\/]+\/index\.m3u8/.test(m)) return done(null, m, null, true);
+    ['1080', '720', '480'].forEach(function (h) { q[h + 'p'] = m.replace('/hls/', '/hls/' + h + '/'); });
+    done(null, q['1080p'], q, true);
+  }
   function ashdiStream(address, done) {
     var s = /[?&]season=(\d+)/.exec(address), e = /[?&]episode=(\d+)/.exec(address);
-    makhnoContent({play: address.split('?')[0], serial: s ? 1 : 0}, function (error, data) {
-      if (error || !data) return done(error || 'ASHDI не дав відео');
+    ashdiPlaylist(address, function (error, list) {
+      if (error) return done(error);
       var file = '';
-      if (s && e) {
-        (data.voices || []).forEach(function (v) {
-          (v.seasons || []).forEach(function (season) {
-            if (file || +season.title !== +s[1]) return;
-            (season.episodes || []).forEach(function (ep) { if (!file && +ep.number === +e[1] && ep.file) file = ep.file; });
-          });
+      if (typeof list === 'string') file = list;
+      else if (s && e) {
+        playerjsVoices(list, 'ASHDI').forEach(function (v) {
+          if (file || (v.season || 1) !== +s[1]) return;
+          v.episodes.forEach(function (ep) { if (!file && +ep.number === +e[1]) file = ep.file; });
         });
-      } else {
-        // A /vod/N player may list other voice-overs too: the stream named with N is this one.
-        var id = /\/vod\/(\d+)/.exec(address);
-        (data.streams || []).forEach(function (st) { if (!file && st.url && (!id || st.url.indexOf('_' + id[1] + '/') > 0)) file = st.url; });
-      }
-      done(file ? null : 'ASHDI не дав цю серію', file, null, true);
+      } else (list || []).forEach(function (x) { if (!file && x.file) file = x.file; });
+      if (!file) return done('ASHDI не дав цю серію');
+      ashdiHls(file, done);
     });
   }
 
@@ -632,7 +648,12 @@
     try { list = typeof file === 'string' ? JSON.parse(file) : file; } catch (e) { return []; }
     if (!list || !list.length) return [];
     var out = [];
-    if (list[0].folder && list[0].folder[0] && list[0].folder[0].folder) {
+    if (list[0].folder && list[0].folder[0] && list[0].folder[0].folder && /сезон|season/i.test(list[0].folder[0].title)) {
+      // Voice-overs → seasons → episodes (ASHDI).
+      list.forEach(function (v) {
+        (v.folder || []).forEach(function (s, i) { out.push(voice((v.title || name).trim(), episodes(s.folder), number(s.title, i + 1))); });
+      });
+    } else if (list[0].folder && list[0].folder[0] && list[0].folder[0].folder) {
       list.forEach(function (s, i) {
         var season = number(s.title, i + 1);
         (s.folder || []).forEach(function (v) { out.push(voice(v.title, episodes(v.folder), season)); });
@@ -733,6 +754,39 @@
     },
     queries: function (n) { return [n.uk, n.en, n.romaji]; },
     stream: function (episode, done) { hlsVariants(episode.file, done); }
+  };
+  // AnimeUA (animeua.club: Ukrainian anime, many studios): a DLE site whose title page holds an ASHDI
+  // player (voice-overs → seasons → episodes), played over http (see ashdiHttp). Its search shows only the
+  // Ukrainian name: a later season is a separate title whose name ends with its number.
+  var ANIMEUA = {
+    name: 'animeua', title: 'AnimeUA', site: 'https://animeua.club',
+    search: function (query, done) {
+      request(ANIMEUA.site + '/index.php?do=search&subaction=search&story=' + encodeURIComponent(query), function (error, text) {
+        if (error) return done(error);
+        var out = [], seen = {};
+        [].forEach.call(html(text).querySelectorAll('a.poster[href]'), function (a) {
+          var href = a.getAttribute('href'), h = a.querySelector('.poster__title');
+          var slug = /^https:\/\/animeua\.club\/\d+-([a-z0-9-]+)\.html$/.exec(href || '');
+          if (!slug || !h || seen[href]) return;
+          seen[href] = true;
+          var title = (h.textContent || '').trim(), n = /\s(\d{1,2})$/.exec(title);
+          out.push({title: title, alt: [slug[1].replace(/-/g, ' ')], year: 0, season: n ? +n[1] : 1, id: href});
+        });
+        done(null, out);
+      });
+    },
+    voices: function (item, done) {
+      request(item.id, function (error, page) {
+        var player = !error && /<iframe[^>]+data-src="(https?:\/\/ashdi\.vip\/[^"]+)"/.exec(page);
+        if (error || !player) return done(error || 'на сторінці немає плеєра ASHDI');
+        ashdiPlaylist(player[1], function (error, list) {
+          if (error) return done(error);
+          done(null, playerjsVoices(typeof list === 'string' ? list : list, 'AnimeUA'));
+        });
+      });
+    },
+    queries: function (n) { return [n.uk, n.en, n.romaji]; },
+    stream: function (episode, done) { ashdiHls(episode.file, done); }
   };
   // Unimay (unimay.media, a Ukrainian anime dubbing studio): its open JSON API lists each release's
   // episodes with HLS streams per quality (any origin may read them); premium-only episodes have none.
@@ -1019,7 +1073,7 @@
   // Makhno (сервер Bandera, 404 з 09.12.2026) і UFDub (ufdub.com не відповідає) прибрано зі списку 09.12.2026;
   // їхній код лишився — повернути, дописавши назад у SOURCES, якщо оживуть.
   // UAFlix — після Eneyida/UASerials/Serialno: Evgen його не дивиться (переклад і озвучка найгірші), 18.12.2026.
-  var SOURCES = [ANITUBE, ANIMEON, MIKAI, ENEYIDA, UASERIALS, SERIALNO, UAFLIX, MOVIESTAPE, BAMBOO, UNIMAY, ANIMELIB, YUMMY, YANI];
+  var SOURCES = [ANITUBE, ANIMEON, MIKAI, ANIMEUA, ENEYIDA, UASERIALS, SERIALNO, UAFLIX, MOVIESTAPE, BAMBOO, UNIMAY, ANIMELIB, YUMMY, YANI];
 
   // Sites search descriptions too, so a result counts only when one of its names matches the card's and its
   // year fits: a film within a year, a series from its first year on (later seasons come later).
@@ -1189,6 +1243,9 @@
         setTimeout(function () { if ($('body').hasClass('selectbox--open')) Lampa.Select.close(); }, 10);
       };
       filter.render().find('.filter--sort span').text('Джерело');
+      // The head row shows values: the chosen source, season and voice-over big, their names small above;
+      // the rest of the filter (another title) is behind "⋯".
+      filter.render().addClass('cs-head').find('.filter--filter span').text('⋯');
       files.appendHead(filter.render());
       files.appendFiles(scroll.render());
       this.buildFilter();
@@ -1453,6 +1510,47 @@
       if (now) chosen.push('Озвучка: ' + now.title);
       if (titles.length > 1) chosen.push(titles[titleIndex].title);
       filter.chosen('filter', chosen);
+      this.headButtons(seasons, now);
+    };
+
+    // "Сезон" and "Озвучка" as their own buttons in the head row, next to "Джерело": what is chosen is
+    // always in sight and one press away. Seasons are those the voice-overs carry (one title for all
+    // seasons) or else the site's titles (a title per season: Mikai, AnimeON).
+    function headButton(cls, label) {
+      var b = filter.render().find('.' + cls);
+      if (!b.length) {
+        b = $('<div class="simple-button simple-button--filter selector ' + cls + '"><span>' + label + '</span><div></div></div>');
+        filter.render().find('.filter--filter').before(b);
+      }
+      return b;
+    }
+    function titleLabel(t, i) {
+      var same = titles.filter(function (x) { return (x.season || 1) === (t.season || 1); }).length;
+      return same > 1 || !movie.name ? t.title : 'Сезон ' + (t.season || 1);
+    }
+    function pick(title, items, done) {
+      var was = Lampa.Controller.enabled().name;
+      Lampa.Select.show({title: title, items: items,
+        onSelect: function (a) { Lampa.Controller.toggle(was); done(a); },
+        onBack: function () { Lampa.Controller.toggle(was); }});
+    }
+    this.headButtons = function (seasons, now) {
+      var sb = headButton('filter--cs-season', 'Сезон'), vb = headButton('filter--cs-voice', 'Озвучка');
+      var seasonItems = seasons.length ? seasons.map(function (s) { return {title: 'Сезон ' + s, selected: now && now.season === s, season: s}; })
+        : titles.map(function (t, i) { return {title: titleLabel(t, i), subtitle: titleLabel(t, i) !== t.title ? t.title : '', selected: i === titleIndex, index: i}; });
+      var seasonNow = seasons.length ? (now ? 'Сезон ' + now.season : '') : titles[titleIndex] ? titleLabel(titles[titleIndex], titleIndex) : '';
+      sb.toggleClass('hide', seasonItems.length < 2 && !movie.name).find('div').text(seasonNow.replace(/^Сезон /, '')).toggleClass('hide', !seasonNow);
+      var voiceItems = [];
+      voices.forEach(function (v, i) { if (!seasons.length || !now || v.season === now.season) voiceItems.push({title: v.title, selected: i === voiceIndex, index: i}); });
+      vb.toggleClass('hide', !voices.length).find('div').text(now ? now.title : '').toggleClass('hide', !now);
+      sb.off('hover:enter').on('hover:enter', function () {
+        pick('Сезон', seasonItems, function (a) {
+          filter.onSelect('filter', {stype: seasons.length ? 'season' : 'title'}, a);
+        });
+      });
+      vb.off('hover:enter').on('hover:enter', function () {
+        pick('Озвучка', voiceItems, function (a) { filter.onSelect('filter', {stype: 'voice'}, a); });
+      });
     };
 
     // TMDB season of the chosen title, for episode stills and names like online plugins.
@@ -1666,6 +1764,10 @@
       '.cs-anitube__quality{padding:.1em .5em;border:.1em solid rgba(255,255,255,.6);border-radius:.3em;font-size:.9em}' +
       '.cs-anitube__quality:empty{display:none}' +
       '.cs-anitube-note{opacity:.7;margin:0 0 1.2em;font-size:1.2em}' +
+      '.cs-head .simple-button--filter{flex-direction:column;align-items:flex-start;justify-content:center;padding-top:.3em;padding-bottom:.3em}' +
+      '.cs-head .simple-button--filter>span{font-size:.62em;opacity:.55;line-height:1.15;margin:0}' +
+      '.cs-head .simple-button--filter>div{background:none!important;padding:0!important;margin:0!important;font-size:1.3em;line-height:1.2;max-width:15em;width:auto;flex-shrink:0;color:inherit}' +
+      '.cs-head .filter--filter>span{font-size:1.6em;opacity:1;line-height:1}.cs-head .filter--filter>div{display:none}' +
       // The Logo Title plugin sets only a logo's width: a tall one pushes the card's buttons off the screen.
       '.full-start-new__title img{max-height:21vh;object-fit:contain;object-position:left center}' +
       // Lampa keeps the poster at the bottom of the block: beside a tall block it hangs low.
