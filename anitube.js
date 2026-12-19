@@ -1003,7 +1003,9 @@
             // Kodik 720p at most.
             var top = 0, own = p.player === 'Animelib' && p.video && p.video.quality;
             if (own) own.forEach(function (v) { if (v.quality <= 1080 && v.quality > top) top = v.quality; });
-            voices.push({title: team + (subs ? ' (субтитри)' : ''), team: team, subs: subs, quality: top ? qualityName(top) : '720p',
+            // "Crunchyroll.Subtitles", "Kazoku Project|Субтитры": the site's own subtitle mark goes, ours stays.
+            var shown = subs ? team.replace(/\s*[|.]?\s*(?:subtitles|субтитры|субтитри)\s*$/i, '') || team : team;
+            voices.push({title: shown + (subs ? ' (субтитри)' : ''), team: team, subs: subs, quality: top ? qualityName(top) : '720p',
               episodes: episodes.map(function (e) { return {title: e.title, number: e.number, id: e.id, team: team, own: top >= 1000}; })});
           });
           done(null, voices.sort(bySubs));
@@ -1804,7 +1806,7 @@
     src.stream(episode, function (error, url, qualities) {
       var best = '';
       Object.keys(qualities || {}).forEach(function (q) { if (qualityRank(q) > qualityRank(best)) best = q; });
-      done(error ? '' : best);
+      done(error ? '' : best, error);
     });
   }
 
@@ -2141,9 +2143,14 @@
         function yes(quality) { return {state: 'yes', voices: distinct(list), quality: quality, seasons: movie.name ? seasons : [], titles: sure, first: first, list: list}; }
         // A voice-over whose episode will not play here (UAFlix's ASHDI-only season) says nothing of the
         // quality: up to three are tried.
-        var hasEpisodes = false;
+        // When every voice-over tried fails to give a stream (MOON's page refused, no player on the page),
+        // the site does not play now: it is shown as such and its voice-overs are not offered.
+        var hasEpisodes = false, tried = 0, failed = 0, lastError = '';
         (function voice(k) {
-          if (k >= list.length || hasEpisodes && k >= 3) return done(hasEpisodes ? yes('') : {state: 'none'});
+          if (k >= list.length || hasEpisodes && k >= 3) {
+            if (hasEpisodes && tried && failed === tried) return done({state: 'error', error: 'не грає (' + lastError + ')'});
+            return done(hasEpisodes ? yes('') : {state: 'none'});
+          }
           function episodes(ready) { if (list[k].episodes) return ready(null, list[k].episodes); list[k].load(ready); }
           episodes(function (error, eps) {
             if (error || !eps || !eps.length) { list.splice(k, 1); return voice(k); }
@@ -2155,7 +2162,9 @@
             }
             // The source's best: a voice-over with a better player (YummyAni's Aksor, 1080p) is probed first.
             var better = list.filter(function (v) { return v.episodes && v.episodes[0] && (v.episodes[0].aksor || v.episodes[0].own); })[0];
-            qualityOf(src, better ? better.episodes[0] : eps[0], function (label) {
+            qualityOf(src, better ? better.episodes[0] : eps[0], function (label, error) {
+              tried++;
+              if (error) { failed++; lastError = String(error).slice(0, 40); }
               if (!label) return voice(k + 1);
               done(yes(label));
             });
@@ -2743,6 +2752,8 @@
       '<div class="cs-anitube__body"><div class="cs-anitube__head"><div class="cs-anitube__title">{title}</div>' +
       '<div class="cs-anitube__time">{year}</div></div><div class="cs-anitube__name">{info}</div></div></div>');
     $('head').append('<style>' +
+      // webOS runs Lampa without the scroll mask: a long menu's scrolled rows showed over its title.
+      '.selectbox__head{position:relative;z-index:2;background:inherit}' +
       '.cs-anitube{position:relative;display:flex;background:rgba(0,0,0,.3);border-radius:.3em;margin-bottom:1.5em}' +
       '.cs-anitube.focus::after{content:"";position:absolute;top:-.5em;left:-.5em;right:-.5em;bottom:-.5em;border:.3em solid #fff;border-radius:.7em}' +
       '.cs-anitube__img{position:relative;width:13em;min-height:7.3em;flex-shrink:0;background:rgba(0,0,0,.3);border-radius:.3em;overflow:hidden}' +
