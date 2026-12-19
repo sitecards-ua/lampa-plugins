@@ -164,21 +164,40 @@
   // Sites. Each one: search(query, done) → [{title, original, year, season, id}];
   // voices(item, done) → [{title, subs, episodes: [{title, number, poster}] or load(done) giving them}];
   // page(episode, done) → the episode's MOON player page.
+  var anitubeAlt = {};
   var ANITUBE = {
     name: 'anitube', title: 'AniTube', site: 'https://anitube.in.ua',
-    // Each search result is a .story block.
+    // Search by GET (since 12.2026 a POST search returns the empty form): results are .as-news blocks
+    // (the older .story ones still read), the year from "Рік виходу аніме: 2023".
     search: function (query, done) {
-      request(ANITUBE.site + '/index.php?do=search', function (error, text) {
+      request(ANITUBE.site + '/index.php?do=search&subaction=search&story=' + encodeURIComponent(query), function (error, text) {
         if (error) return done(error);
-        var out = [];
-        [].forEach.call(html(text).querySelectorAll('.story'), function (story) {
-          var a = story.querySelector('h2 a[href]'), year = story.querySelector('a[href*="/xfsearch/year/"]');
-          if (!a || !/^https?:\/\/anitube\.in\.ua\/\d+-[^\/]+\.html$/.test(a.getAttribute('href'))) return;
-          var title = (a.textContent || '').replace(/\s+/g, ' ').trim();
-          out.push({title: title, year: year ? +year.textContent : 0, season: seasonOf(title), id: a.getAttribute('href')});
+        var out = [], seen = {};
+        [].forEach.call(html(text).querySelectorAll('.as-news, .story'), function (story) {
+          var a = story.querySelector('.title2 a[href], h2 a[href]'), year = story.querySelector('a[href*="/xfsearch/year/"]');
+          var href = a && a.getAttribute('href');
+          if (!href || seen[href] || !/^https?:\/\/anitube\.in\.ua\/\d+-[^\/]+\.html$/.test(href)) return;
+          seen[href] = true;
+          var title = (a.textContent || '').replace(/\s+/g, ' ').trim(), y = /Рік виходу[^0-9]{0,40}(\d{4})/.exec(story.textContent || '');
+          out.push({title: title, year: year ? +year.textContent : y ? +y[1] : 0, season: seasonOf(title), id: href});
         });
-        done(null, out);
-      }, 'do=search&subaction=search&story=' + encodeURIComponent(query));
+        // The listing has only the Ukrainian name, often another translation than TMDB's ("…що проводжає в
+        // останню путь" / "…після кінця пригоди"): the original one is in each page's share links ("… / Sousou no Frieren").
+        // Each page once per session and three at most per search: the site answers 429 to a burst.
+        out = out.slice(0, 3);
+        var left = out.length;
+        if (!left) return done(null, out);
+        out.forEach(function (t) {
+          function use(alt) { if (alt && alt.length) t.alt = alt; if (!--left) done(null, out); }
+          if (anitubeAlt[t.id]) return use(anitubeAlt[t.id]);
+          request(t.id, function (error, page) {
+            var m = !error && /intent\/tweet\?text=([^"&]*)/.exec(page || ''), parts = m ? m[1].replace(/&amp;/g, '&').split(' / ') : [];
+            var alt = parts.slice(1).map(function (p) { return p.replace(/(%20|\s)+https?:.*$/, '').trim(); });
+            if (!error) anitubeAlt[t.id] = alt;
+            use(alt);
+          });
+        });
+      });
     },
     voices: function (item, done) {
       request(item.id, function (error, page) {
@@ -196,23 +215,25 @@
             if (!groups[key]) { groups[key] = []; order.push(key); }
             groups[key].push({title: text, number: +(/\d+/.exec(text) || [groups[key].length + 1])[0], page: file});
           });
-          // Each voice-over has its episodes per player, not always the same ones: MOON first, what it lacks
-          // from ASHDI (the TV's own player), so that no episode goes missing.
+          // Each voice-over has its episodes per player, not always the same ones. Per episode the best one
+          // that plays here: ASHDI (1080p, over http), then Tortuga, then MOON (via the helper; down since
+          // 12.2026); FENIX does not play on this TV.
           var voices = {}, voiceOrder = [];
           order.forEach(function (key) {
-            var first = groups[key][0].page, moon = !!moonPage(first), ashdi = /^https:\/\/ashdi\.vip\//.test(first);
-            if (!moon && !ashdi) return;
+            var first = groups[key][0].page, moon = !!moonPage(first), ashdi = /^https?:\/\/ashdi\.vip\//.test(first),
+              tortuga = /^https?:\/\/tortuga\.tw\//.test(first), rank = ashdi ? 3 : tortuga ? 2 : 1;
+            if (!moon && !ashdi && !tortuga) return;
             var parts = [], path = key.split('_');
             for (var i = 2; i <= path.length; i++) { var name = names[path.slice(0, i).join('_')]; if (name) parts.push(name); }
             // The player name says nothing to the viewer.
             if (/^ПЛ[ЕЄ]+Р\s/i.test(parts[parts.length - 1])) parts.pop();
             var subs = /СУБТИТР/i.test(parts.join(' '));
-            parts = parts.filter(function (p) { return !/^(ОЗВУЧЕННЯ|СУБТИТРИ)$/i.test(p); });
+            parts = parts.filter(function (p) { return !/^(ОЗВУЧ[А-ЯІЇЄҐ]*|СУБТИТРИ)$/i.test(p); });
             var title = parts.join(' · ') + (subs ? ' (субтитри)' : '');
             if (!voices[title]) { voices[title] = {title: title, subs: subs, byNumber: {}}; voiceOrder.push(title); }
             groups[key].forEach(function (e) {
               var had = voices[title].byNumber[e.number];
-              if (!had || moon && had.ashdi) voices[title].byNumber[e.number] = {title: e.title, number: e.number, page: e.page, ashdi: !moon};
+              if (!had || rank > had.rank) voices[title].byNumber[e.number] = {title: e.title, number: e.number, page: e.page, ashdi: ashdi, tortuga: tortuga, rank: rank};
             });
           });
           done(null, voiceOrder.map(function (title) {
@@ -222,9 +243,14 @@
         });
       });
     },
-    queries: function (n) { return [n.uk, n.original]; },
+    queries: function (n) { return [n.uk, n.original, n.romaji, n.en]; },
     stream: function (episode, done) {
       if (episode.ashdi) return ashdiStream(episode.page, done);
+      if (episode.tortuga) return tortugaFile(episode.page, function (error, file) {
+        var v = !error && tortugaVoices(file, 'AniTube')[0];
+        if (!v) return done(error || 'Tortuga не дав відео');
+        hlsVariants(v.episodes[0].file, done);
+      });
       moonVariants(moonPage(episode.page), done);
     }
   };
@@ -343,9 +369,12 @@
         getJson(ANIMELIB.api + '/episodes/' + list[0].id, function (error, first) {
           if (error) return done(error);
           var seen = {}, voices = [];
-          (((first && first.data) || {}).players || []).forEach(function (p) {
+          // Signed in (our helper), a team may also have AnimeLib's own player (MP4 up to 4K): those first.
+          var players = ((first && first.data) || {}).players || [];
+          players.sort(function (a, b) { return (b.player === 'Animelib' ? 1 : 0) - (a.player === 'Animelib' ? 1 : 0); });
+          players.forEach(function (p) {
             var team = p.team && p.team.name;
-            if (p.player !== 'Kodik' || !team || seen[team]) return;
+            if ((p.player !== 'Kodik' && p.player !== 'Animelib') || !team || seen[team]) return;
             seen[team] = true;
             var subs = /субтитр/i.test(p.translation_type && p.translation_type.label);
             voices.push({title: team + (subs ? ' (субтитри)' : ''), team: team, subs: subs, episodes: episodes.map(function (e) {
@@ -360,7 +389,21 @@
     stream: function (episode, done) {
       getJson(ANIMELIB.api + '/episodes/' + episode.id, function (error, data) {
         if (error) return done(error);
-        var player = (((data && data.data) || {}).players || []).filter(function (p) { return p.player === 'Kodik' && p.team && p.team.name === episode.team && p.src; })[0];
+        var players = (((data && data.data) || {}).players || []).filter(function (p) { return p.team && p.team.name === episode.team; });
+        var own = players.filter(function (p) { return p.player === 'Animelib' && p.video && p.video.quality && p.video.quality.length; })[0];
+        if (own) {
+          // Through our helper (the files want a Referer). Up to 1080p: the 4K file (7.5 Mbit/s) made the
+          // TV restart Lampa (out of memory), 19.12.2026 — left for later.
+          var qualities = {}, url = '', top = 0;
+          own.video.quality.forEach(function (v) {
+            if (v.quality > 1080) return;
+            var link = HELPER + '/animelib/video?p=' + encodeURIComponent(v.href);
+            qualities[qualityName(v.quality)] = link;
+            if (v.quality <= 1080 && v.quality > top) { top = v.quality; url = link; }
+          });
+          return done(null, url || qualities[Object.keys(qualities)[0]], qualities);
+        }
+        var player = players.filter(function (p) { return p.player === 'Kodik' && p.src; })[0];
         if (!player) return done('у цієї серії немає озвучки ' + episode.team);
         kodikStream(player.src, done);
       });
@@ -1075,7 +1118,7 @@
   // Makhno (сервер Bandera, 404 з 09.12.2026) і UFDub (ufdub.com не відповідає) прибрано зі списку 09.12.2026;
   // їхній код лишився — повернути, дописавши назад у SOURCES, якщо оживуть.
   // UAFlix — після Eneyida/UASerials/Serialno: Evgen його не дивиться (переклад і озвучка найгірші), 18.12.2026.
-  var SOURCES = [ANITUBE, ANIMEON, MIKAI, ANIMEUA, ENEYIDA, UASERIALS, SERIALNO, UAFLIX, MOVIESTAPE, BAMBOO, UNIMAY, ANIMELIB, YUMMY, YANI];
+  var SOURCES = [ANITUBE, ANIMEON, MIKAI, ANIMEUA, ENEYIDA, UASERIALS, SERIALNO, UAFLIX, MOVIESTAPE, BAMBOO, UNIMAY, UFDUB, ANIMELIB, YUMMY, YANI];
 
   // Sites search descriptions too, so a result counts only when one of its names matches the card's and its
   // year fits: a film within a year, a series from its first year on (later seasons come later).
@@ -1176,6 +1219,33 @@
       bridge.call('luna://com.webos.applicationManager/launch', JSON.stringify({id: 'com.claudespace.tvbrowser', params: {returnTo: lampaAppId()}}));
     } catch (error) { log('open our browser failed: ' + error); }
   }
+  // AnimeLib's own player needs a signed-in account: the sign-in is held by our helper; a copy is kept
+  // here (the helper's file may not outlive a reboot) and handed back when the helper has none.
+  var animelibSigned = null, ANIMELIB_AUTH = 'cs_animelib_auth';
+  function animelibCheck() {
+    getJson(HELPER + '/animelib/auth', function (error, data) {
+      if (error || !data) return;
+      animelibSigned = !!data.signed;
+      try {
+        if (data.signed && data.auth) localStorage.setItem(ANIMELIB_AUTH, JSON.stringify(data.auth));
+        else if (!data.signed && localStorage.getItem(ANIMELIB_AUTH)) {
+          var x = new XMLHttpRequest();
+          x.open('POST', HELPER + '/animelib/auth');
+          x.onload = function () { animelibSigned = true; };
+          x.send(localStorage.getItem(ANIMELIB_AUTH));
+        }
+      } catch (e) {}
+    });
+  }
+  function animelibLoginStart() {
+    try {
+      var bridge = new PalmServiceBridge();
+      window.claudespaceLoginBridge = bridge;
+      bridge.onservicecallback = function (reply) { log('animelib login: ' + String(reply).slice(0, 160)); };
+      bridge.call('luna://com.webos.applicationManager/launch', JSON.stringify({id: 'com.claudespace.tvbrowser', params: {url: HELPER + '/animelib/login'}}));
+    } catch (error) { Lampa.Noty.show('Не вдалося відкрити «Наш браузер»: ' + error); }
+  }
+
   // The TV unloads Lampa while our browser is in front, so coming back starts Lampa anew on its home
   // screen: the card is kept here and reopened by init() (with this screen) when that happens.
   var RESUME_KEY = 'cs_anitube_resume';
@@ -1846,6 +1916,17 @@
   // For checks from the PC in our own browser (the same engine and network rules as Lampa).
   window.claudespaceAnitubeApi = {sources: SOURCES, matches: matches, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
   function init() {
+    try { animelibCheck(); setInterval(animelibCheck, 60000); } catch (e) {}
+    // Lampa's settings: "Кіно UA" → sign in to AnimeLib (its login page has a bot check, ALTCHA, so it
+    // is SocialLIB's own page, opened in our browser; Lampa comes back by itself once signed in).
+    if (!window.claudespaceKinoSettings) try {
+      window.claudespaceKinoSettings = true;
+      Lampa.SettingsApi.addComponent({component: 'cs_kino_ua', name: 'Кіно UA',
+        icon: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 4h16v12H4zM8 18h8v2H8z"/></svg>'});
+      Lampa.SettingsApi.addParam({component: 'cs_kino_ua', param: {name: 'cs_animelib_login', type: 'button'},
+        field: {name: 'Увійти в AnimeLib', description: 'Логін і пароль — один раз. Тоді в AnimeLib 1080p замість 720p.'},
+        onChange: animelibLoginStart});
+    } catch (e) { log('settings: ' + e); }
     // The episode row of online plugins ("prestige" look: still, title, episode name, progress).
     Lampa.Template.add('cs_anitube_item', '<div class="cs-anitube selector">' +
       '<div class="cs-anitube__img"><img alt=""></div>' +
