@@ -1371,8 +1371,7 @@
         if (shown || manualSearch) return;
         source = order[0];
         _this.buildFilter();
-        _this.empty('Немає «' + name + '» ні на ' + SOURCES.map(function (s) { return s.title; }).join(', ') +
-          '. Якщо на сайті воно під іншою назвою — «Пошук» (лупа вгорі).');
+        _this.empty('Немає «' + name + '» ні на ' + SOURCES.map(function (s) { return s.title; }).join(', ') + '.');
       }
       function worker() {
         if (destroyed || next >= order.length) return;
@@ -1514,7 +1513,7 @@
         if (sure.length) return _this.useTitles(sure);
         if (query && all.length === 1) return _this.useTitles(all, 0);
         if (query && all.length) return _this.similars(all);
-        _this.empty(failed ? src.title + ': ' + failed : 'На ' + src.title + ' немає «' + (query || name) + '». Спробуйте інше джерело або «Пошук».');
+        _this.empty(failed ? src.title + ': ' + failed : 'На ' + src.title + ' немає «' + (query || name) + '». Спробуйте інше джерело.');
       });
     };
 
@@ -1979,6 +1978,8 @@
       '.cs-head .simple-button--filter>div{background:none!important;padding:0!important;margin:0!important;font-size:1.3em;line-height:1.2;max-width:15em;width:auto;flex-shrink:0;color:inherit}' +
       // The old "Фільтр" only repeats the Сезон/Озвучка buttons (other titles of a site are in "Сезон"): hidden.
       '.cs-head .filter--filter{display:none!important}' +
+      // The search (one's own query) is not used: hidden, the row starts with Джерело.
+      '.cs-head .filter--search{display:none!important}' +
       // The Logo Title plugin sets only a logo's width: a tall one pushes the card's buttons off the screen.
       '.full-start-new__title img{max-height:21vh;object-fit:contain;object-position:left center}' +
       // Lampa keeps the poster at the bottom of the block: beside a tall block it hangs low.
