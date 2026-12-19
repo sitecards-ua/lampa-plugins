@@ -1448,7 +1448,9 @@
               first.probedVoices = list.slice();
               ready();
             }
-            qualityOf(src, eps[0], function (label) {
+            // The source's best: a voice-over with a better player (YummyAni's Aksor, 1080p) is probed first.
+            var better = list.filter(function (v) { return v.episodes && v.episodes[0] && v.episodes[0].aksor; })[0];
+            qualityOf(src, better ? better.episodes[0] : eps[0], function (label) {
               if (!label) return voice(k + 1);
               done(yes(label));
             });
