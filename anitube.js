@@ -978,9 +978,12 @@
             if ((p.player !== 'Kodik' && p.player !== 'Animelib') || !team || seen[team]) return;
             seen[team] = true;
             var subs = /субтитр/i.test(p.translation_type && p.translation_type.label);
-            voices.push({title: team + (subs ? ' (субтитри)' : ''), team: team, subs: subs, episodes: episodes.map(function (e) {
-              return {title: e.title, number: e.number, id: e.id, team: team};
-            })});
+            // The quality is known from the first episode: AnimeLib's own player up to 1080p (see stream),
+            // Kodik 720p at most.
+            var top = 0, own = p.player === 'Animelib' && p.video && p.video.quality;
+            if (own) own.forEach(function (v) { if (v.quality <= 1080 && v.quality > top) top = v.quality; });
+            voices.push({title: team + (subs ? ' (субтитри)' : ''), team: team, subs: subs, quality: top ? qualityName(top) : '720p',
+              episodes: episodes.map(function (e) { return {title: e.title, number: e.number, id: e.id, team: team, own: top >= 1000}; })});
           });
           done(null, voices.sort(bySubs));
         });
@@ -2095,7 +2098,7 @@
               ready();
             }
             // The source's best: a voice-over with a better player (YummyAni's Aksor, 1080p) is probed first.
-            var better = list.filter(function (v) { return v.episodes && v.episodes[0] && v.episodes[0].aksor; })[0];
+            var better = list.filter(function (v) { return v.episodes && v.episodes[0] && (v.episodes[0].aksor || v.episodes[0].own); })[0];
             qualityOf(src, better ? better.episodes[0] : eps[0], function (label) {
               if (!label) return voice(k + 1);
               done(yes(label));
@@ -2337,7 +2340,7 @@
     this.allButtons = function (sb, vb, now) {
       var S = now && now.season || (titles[titleIndex] ? titles[titleIndex].season || 1 : 1), list = allSeasons();
       sb.toggleClass('hide', !movie.name).find('div').text(String(S)).removeClass('hide');
-      var q = source === PARLORATE ? parVoiceQuality(now) : avail[source.name] && avail[source.name].quality;
+      var q = source === PARLORATE ? parVoiceQuality(now) : now && source === ANIMELIB && now.quality || avail[source.name] && avail[source.name].quality;
       vb.removeClass('hide').find('div').text(now ? now.title : '').toggleClass('hide', !now);
       // "Сайт": where the chosen voice-over plays from; another site of the same voice-over is one press away.
       var wb = headButton('filter--cs-site', 'Сайт');
@@ -2358,7 +2361,7 @@
         return rows;
       }
       function where(e) {
-        var qq = e.src === PARLORATE ? parVoiceQuality(e.voice) : avail[e.src.name].quality;
+        var qq = e.src === PARLORATE ? parVoiceQuality(e.voice) : e.src === ANIMELIB && e.voice.quality || avail[e.src.name].quality;
         return shortSite(e.src) + (qq ? ' ' + qq : '');
       }
       function collect(n, done) { gather(n, done); }
