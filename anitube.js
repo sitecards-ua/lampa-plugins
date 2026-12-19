@@ -348,6 +348,190 @@
     stream: function (episode, done) { kodikStream(episode.link, done); }
   };
 
+  // Use the provider's own framed player. Only Lampa 2 on webOS has the
+  // document access needed for the remote and the TV-compatible bundle.
+  function parlorateVoices(data, base, titleSeason) {
+    var pl = data && data.playlist, serial = pl && pl.serial, groups = {}, list = [];
+    if (!serial || !Array.isArray(serial.list)) return list;
+    serial.list.forEach(function (rows, i) {
+      if (!Array.isArray(rows)) return;
+      var season = (+(pl.current || {}).startSeason || 1) + i;
+      rows.forEach(function (row) {
+        if (!(+row.num > 0) || !Array.isArray(row.voices)) return;
+        row.voices.forEach(function (v) {
+          var id = +v.voice_id, name = data.voices && data.voices[id], key = season + '/' + id;
+          if (!(id > 0) || typeof name !== 'string') return;
+          if (!groups[key]) {
+            groups[key] = {title: name.replace(/[<>&"]/g, ''), subs: /субтитр/i.test(name),
+              season: serial.list.length === 1 && season === 1 ? titleSeason || 1 : season, episodes: []};
+            list.push(groups[key]);
+          }
+          var eps = groups[key].episodes;
+          if (!eps.some(function (e) { return e.number === +row.num; }))
+            eps.push({number: +row.num, title: 'Серія ' + (+row.num), voice: id, season: season,
+              frame: base + '&season=' + season + '&episode=' + (+row.num) + '&voice=' + id});
+        });
+      });
+    });
+    list.forEach(function (g) { g.episodes.sort(function (a, b) { return a.number - b.number; }); });
+    return list;
+  }
+  var PARLORATE = {
+    name: 'parlorate', title: 'YummyAnime · Parlorate', russian: true, search: YUMMY.search, queries: YUMMY.queries,
+    voices: function (item, done) {
+      request(item.id, function (error, page) {
+        var id = !error && /data-player-anime-id="(\d+)"/.exec(page);
+        if (!id) return done(error || 'Немає плеєра');
+        getJson(HELPER + '/yummy/player?id=' + id[1] + '&slot=0', function (error, out) {
+          var src = out && out.data && out.data.src, m = /^https:\/\/ceramet\.net\/bil\/(\d+)(?:\?|$)/.exec(src || '');
+          if (!m) return done(error, []);
+          var base = 'https://ceramet.net/bil/' + m[1] + '?trbut=0&allowevents=1';
+          request(base, function (error, text) {
+            if (error) return done(error);
+            var data, match = /window\.playerData\s*=\s*(\{.*?\})\s*;?\s*<\/script>/.exec(text);
+            try { data = match && JSON.parse(match[1]); } catch (ignore) {}
+            done(null, parlorateVoices(data, base, item.season));
+          });
+        });
+      });
+    }
+  };
+
+  function playParlorate(episodes, index, onClose) {
+    var box = document.createElement('div'), hint = document.createElement('div'), frame, timer, hide, started, clicked, legacy, closed;
+    box.id = 'cs-parlorate';
+    box.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;background:black;z-index:2147483647';
+    hint.style.cssText = 'position:absolute;left:5%;bottom:9%;padding:12px 22px;background:rgba(0,0,0,.85);color:white;font-size:26px;z-index:2';
+    box.appendChild(hint);
+    document.body.appendChild(box);
+    function show(text) {
+      clearTimeout(hide);
+      hint.textContent = text;
+      hint.style.display = 'block';
+      hide = setTimeout(function () { hint.style.display = 'none'; }, 4000);
+    }
+    function close(error) {
+      if (closed) return;
+      closed = true;
+      clearInterval(timer);
+      clearTimeout(hide);
+      window.removeEventListener('keydown', key, true);
+      document.removeEventListener('visibilitychange', visibility);
+      if (box.parentNode) box.parentNode.removeChild(box);
+      onClose();
+      if (error) Lampa.Noty.show(error);
+    }
+    function open(n) {
+      if (!episodes[n]) return close();
+      index = n;
+      if (frame) box.removeChild(frame);
+      frame = document.createElement('iframe');
+      frame.tabIndex = -1;
+      frame.style.cssText = 'width:100%;height:100%;border:0;pointer-events:none';
+      frame.src = episodes[n].frame;
+      started = Date.now();
+      clicked = legacy = false;
+      box.appendChild(frame);
+      show(episodes[n].title + ' · Parlorate завантажується…');
+    }
+    function video() {
+      try {
+        var w = frame.contentWindow;
+        if (w.location.origin === 'https://ceramet.net') return w.document.querySelector('.video-js video');
+      } catch (ignore) {}
+    }
+    function visibility() { if (document.hidden) close(); }
+    function time(t) { return Math.floor(t / 60) + ':' + ('0' + Math.floor(t % 60)).slice(-2); }
+    function key(e) {
+      var k = e.keyCode;
+      if ([13,32,37,38,39,40,415,19,413,412,417,461,8,27,33,34].indexOf(k) < 0) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (k === 461 || k === 8 || k === 27 || k === 413) return close();
+      if (e.repeat && k !== 37 && k !== 39) return;
+      if (k === 33 || k === 34) {
+        var n = index + (k === 33 ? 1 : -1);
+        if (episodes[n]) open(n);
+        return;
+      }
+      var v = video();
+      if (!v || !clicked) return;
+      var doc = v.ownerDocument, skip = doc.querySelector('.v-player__skip-after');
+      if (skip && skip.offsetWidth && k === 13) { skip.click(); return; }
+      var ad = doc.querySelector('.v-player__video.active');
+      if (ad && ad.offsetWidth && !ad.ended && !ad.paused) {
+        show('Очікуємо автоматичного пропуску реклами…');
+        return;
+      }
+      if (k === 37 || k === 39 || k === 412 || k === 417) {
+        if (isFinite(v.duration)) v.currentTime = Math.max(0, Math.min(v.duration, v.currentTime + (k === 37 || k === 412 ? -10 : 10)));
+      } else if (k !== 38 && k !== 40) {
+        if (k === 19 || (k !== 415 && !v.paused)) v.pause(); else v.play();
+      }
+      show(episodes[index].title + ' · ' + (v.paused ? 'Пауза · ' : '') + time(v.currentTime) + ' / ' + time(v.duration || 0) + ' · ' + v.videoHeight + 'p');
+    }
+    // Filter the ad request only in this player document, before legacy starts.
+    function filterAds(w) {
+      if (w.csParlorateFilter || !w.fetch) return;
+      var fetch = w.fetch;
+      w.fetch = function (input) {
+        var url = String(input && input.url || input);
+        if (/^(?:https:\/\/ceramet\.net)?\/v1\/get_adv(?:\?|$)/.test(url))
+          return w.Promise.reject(new w.TypeError('Ad filtered'));
+        return fetch.apply(w, arguments);
+      };
+      w.csParlorateFilter = true;
+    }
+    function tick() {
+      if (closed) return;
+      if (started && Date.now() - started > 40000) return close('Parlorate не запустив відео. Спробуйте іншу озвучку.');
+      try {
+        var w = frame.contentWindow, d = w.document, ep = episodes[index];
+        if (w.location.origin !== 'https://ceramet.net' || !w.playerData) return;
+        w.addEventListener('keydown', key, true);
+        filterAds(w);
+        var skip = d.querySelector('.v-player__skip-after');
+        if (skip && skip.offsetWidth) skip.click();
+        var ad = d.querySelector('video.v-player__video-vast.active');
+        if (ad) ad.muted = true;
+        var current = w.playerData.playlist.serial.current;
+        if (+current.episode !== ep.number || +current.voiceId !== ep.voice || +current.season !== ep.season)
+          return close('Parlorate відкрив іншу серію або озвучку');
+        var v = video(), p = d.querySelector('.video-js');
+        if (!v && !legacy && !w.BUILD_VERSION && d.readyState === 'complete') {
+          var path = /primary\/default\/legacy\/bundle\.[a-f0-9]+\.js/.exec(d.documentElement.innerHTML);
+          // Some TV responses advertise only the modern build.
+          legacy = true;
+          var script = d.createElement('script');
+          script.src = 'https://ceramet.net/' + (path ? path[0] : 'primary/default/legacy/bundle.161028c35eb09866be12.js');
+          d.body.appendChild(script);
+        }
+        if (!v || !p || !p.player) return;
+        if (!clicked) {
+          var button = d.querySelector('.vjs-big-play-button');
+          if (!button) return;
+          clicked = true;
+          if (v.paused) button.click();
+        }
+        if (v.ended) return open(index + 1);
+        if (started && v.videoHeight && v.currentTime > 0) {
+          started = 0;
+          show(ep.title + ' · ' + v.videoHeight + 'p · OK пауза · ← → 10 с · CH ± серія · Назад');
+        }
+        var h = p.player.tech({IWillNotUseThisInPlugins:true}).hlsjs;
+        if (h && h.levels && h.levels.length) {
+          var top = h.levels.length - 1;
+          if (h.autoLevelEnabled || (h.currentLevel !== top && h.nextLevel !== top)) h.nextLevel = top;
+        }
+      } catch (ignore) {}
+    }
+    window.addEventListener('keydown', key, true);
+    document.addEventListener('visibilitychange', visibility);
+    open(index);
+    timer = setInterval(tick, 500);
+    return close;
+  }
+
+
   // animelib.org (Russian site): its JSON API through our helper (it wants the site's Referer); every
   // episode lists a Kodik player per voice-over team.
   var ANIMELIB = {
@@ -1138,6 +1322,8 @@
   // їхній код лишився — повернути, дописавши назад у SOURCES, якщо оживуть.
   // UAFlix — після Eneyida/UASerials/Serialno: Evgen його не дивиться (переклад і озвучка найгірші), 18.12.2026.
   var SOURCES = [ANITUBE, ANIMEON, MIKAI, ANIMEUA, ENEYIDA, UASERIALS, SERIALNO, UAFLIX, MOVIESTAPE, BAMBOO, UNIMAY, UFDUB, ANIMELIB, YUMMY, YANI];
+  var system = window.webOSSystem || window.PalmSystem;
+  if (system && system.identifier === 'com.claudespace.lampa2') SOURCES.push(PARLORATE);
 
   // Sites search descriptions too, so a result counts only when one of its names matches the card's and its
   // year fits: a film within a year, a series from its first year on (later seasons come later).
@@ -1173,6 +1359,7 @@
   }
   function qualityRank(label) { return label === '4K' ? 2160 : parseInt(label, 10) || 0; }
   function qualityOf(src, episode, done) {
+    if (src === PARLORATE) return done('авто');
     src.stream(episode, function (error, url, qualities) {
       var best = '';
       Object.keys(qualities || {}).forEach(function (q) { if (qualityRank(q) > qualityRank(best)) best = q; });
@@ -1827,8 +2014,16 @@
     // Lampa's own player, the voice-over as its playlist; each episode's stream is looked up when it is
     // played (online_mod does the same with url as a function). hls_type 'hlsjs': Lampa loads the stream
     // with hls.js in its page, since MOON's CDN answers only a real browser (the TV's own player gets 403).
+    var closeFrame;
     this.play = function (index) {
       var voice = voices[voiceIndex], src = source;
+      if (src === PARLORATE) {
+        if (!closeFrame) closeFrame = playParlorate(voice.episodes, index, function () {
+          closeFrame = null;
+          if (!destroyed) Lampa.Controller.toggle('content');
+        });
+        return;
+      }
       // The best quality first; the others go to Lampa's quality menu.
       function stream(episode, call) {
         src.stream(episode, function (error, url, qualities, native) {
@@ -1902,7 +2097,7 @@
     this.render = function () { return files.render(); };
     this.pause = function () {};
     this.stop = function () {};
-    this.destroy = function () { destroyed = true; files.destroy(); scroll.destroy(); };
+    this.destroy = function () { destroyed = true; if (closeFrame) closeFrame(); files.destroy(); scroll.destroy(); };
   }
 
   var BUTTON = '<div class="full-start__button selector view--cs-anitube">' +
