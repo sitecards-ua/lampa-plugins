@@ -2682,12 +2682,19 @@
       Lampa.SettingsApi.addComponent({component: 'cs_kino_ua', name: 'Кіно UA',
         icon: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 4h16v12H4zM8 18h8v2H8z"/></svg>'});
       var loginItem, logoutItem;
+      function hasCopy() { try { return !!localStorage.getItem(ANIMELIB_AUTH); } catch (e) { return false; } }
       function paint() { if (loginItem) animelibSettingsPaint(loginItem, logoutItem); }
       Lampa.SettingsApi.addParam({component: 'cs_kino_ua', param: {name: 'cs_animelib_login', type: 'button'},
         field: {name: 'Увійти в AnimeLib', description: 'Логін і пароль — один раз. Тоді в AnimeLib 1080p замість 720p.'},
         onRender: function (item) {
           loginItem = item; paint();
-          getJson(HELPER + '/animelib/auth', function (error, data) { if (!error && data) animelibSigned = !!data.signed; paint(); });
+          // The helper may be asleep (it lives in our browser): then Lampa's copy of the sign-in tells,
+          // and the helper gets it back when it wakes (animelibCheck).
+          getJson(HELPER + '/animelib/auth', function (error, data) {
+            if (!error && data) animelibSigned = !!data.signed || hasCopy();
+            else animelibSigned = hasCopy();
+            paint();
+          });
         },
         onChange: animelibLoginStart});
       Lampa.SettingsApi.addParam({component: 'cs_kino_ua', param: {name: 'cs_animelib_logout', type: 'button'},
