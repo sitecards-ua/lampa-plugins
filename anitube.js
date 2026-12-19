@@ -397,6 +397,85 @@
     }
   };
 
+  // The title metadata has no resolutions. Cache only this episode and voice.
+  function parQuality(ep) {
+    if (ep.maxHeight) return ep.maxHeight + 'p';
+    try { return sessionStorage.getItem('cs_max_' + ep.frame) || ''; } catch (ignore) { return ''; }
+  }
+  function parMax(h, ep, probe) {
+    if (!h || !h.levels || !h.levels.length) return;
+    var top = 0;
+    h.levels.forEach(function (level, i) {
+      var best = h.levels[top];
+      if ((level.height || 0) > (best.height || 0) ||
+          (level.height === best.height && (level.bitrate || 0) > (best.bitrate || 0))) top = i;
+    });
+    if (!probe && (h.autoLevelEnabled || (h.manualLevel !== top && h.nextLevel !== top))) h.nextLevel = top;
+    var height = +h.levels[top].height;
+    if (height > 0 && ep.maxHeight !== height) {
+      ep.maxHeight = height;
+      try { sessionStorage.setItem('cs_max_' + ep.frame, height + 'p'); } catch (ignore) {}
+    }
+  }
+  function parVoiceQuality(voice) {
+    var best = 0;
+    (voice && voice.episodes || []).forEach(function (ep) { if (ep.maxHeight) best = Math.max(best, ep.maxHeight); });
+    if (!best && voice && voice.episodes && voice.episodes.length) best = parseInt(parQuality(voice.episodes[0]), 10) || 0;
+    return best ? best + 'p' : (voice && voice.episodes && voice.episodes[0].checked ? '—' : '…');
+  }
+  function shortSite(src) {
+    return src === PARLORATE ? 'Yummy (P)' : src === YUMMY ? 'Yummy' : src.title;
+  }
+  function ruVoice(e) { return e.src.russian && !/\(UA\)|\bUKR\b|укр/i.test(e.voice.title); }
+
+  function parLegacy(d) {
+    var path = /primary\/default\/legacy\/bundle\.[a-f0-9]+\.js/.exec(d.documentElement.innerHTML);
+    var script = d.createElement('script');
+    script.src = 'https://ceramet.net/' + (path ? path[0] : 'primary/default/legacy/bundle.161028c35eb09866be12.js');
+    d.body.appendChild(script);
+  }
+
+  // Use the embedded player's manifest loader, without starting segment loads or playback.
+  function readParLevels(ep, done) {
+    var f = document.createElement('iframe'), legacy = false, requested = false, end = Date.now() + 14000;
+    f.style.cssText = 'position:fixed;left:-900px;width:600px;height:330px;pointer-events:none';
+    f.tabIndex = -1;
+    f.setAttribute('aria-hidden', 'true');
+    f.src = ep.frame;
+    document.body.appendChild(f);
+    function stop() {
+      clearInterval(timer);
+      if (f.parentNode) f.parentNode.removeChild(f);
+    }
+    function finish() { stop(); done(); }
+    var timer = setInterval(function () {
+      if (Date.now() > end) return finish();
+      try {
+        var w = f.contentWindow, d = w.document;
+        if (w.location.origin !== 'https://ceramet.net' || !w.playerData) return;
+        var cur = w.playerData.playlist.serial.current;
+        if (+cur.episode !== ep.number || +cur.season !== ep.season || +cur.voiceId !== ep.voice) return finish();
+        var el = d.querySelector('.video-js'), p = el && el.player;
+        if (!p) {
+          if (!legacy && !w.BUILD_VERSION && d.readyState === 'complete') { legacy = true; parLegacy(d); }
+          return;
+        }
+        var h = p.tech({IWillNotUseThisInPlugins:true}).hlsjs;
+        if (!h) return;
+        if (h.levels && h.levels.length) {
+          parMax(h, ep, true);
+          return finish();
+        }
+        if (!requested && p.currentSrc()) {
+          requested = true;
+          h.config.autoStartLoad = false;
+          h.loadSource(p.currentSrc());
+        }
+      } catch (ignore) {}
+    }, 250);
+    return stop;
+  }
+
   function playParlorate(episodes, index, onClose) {
     var box = document.createElement('div'), hint = document.createElement('div'), frame, timer, hide, started, clicked, legacy, closed;
     box.id = 'cs-parlorate';
@@ -498,12 +577,7 @@
           return close('Parlorate відкрив іншу серію або озвучку');
         var v = video(), p = d.querySelector('.video-js');
         if (!v && !legacy && !w.BUILD_VERSION && d.readyState === 'complete') {
-          var path = /primary\/default\/legacy\/bundle\.[a-f0-9]+\.js/.exec(d.documentElement.innerHTML);
-          // Some TV responses advertise only the modern build.
-          legacy = true;
-          var script = d.createElement('script');
-          script.src = 'https://ceramet.net/' + (path ? path[0] : 'primary/default/legacy/bundle.161028c35eb09866be12.js');
-          d.body.appendChild(script);
+          legacy = true; parLegacy(d);
         }
         if (!v || !p || !p.player) return;
         if (!clicked) {
@@ -513,14 +587,10 @@
           if (v.paused) button.click();
         }
         if (v.ended) return open(index + 1);
+        parMax(p.player.tech({IWillNotUseThisInPlugins:true}).hlsjs, ep);
         if (started && v.videoHeight && v.currentTime > 0) {
           started = 0;
-          show(ep.title + ' · ' + v.videoHeight + 'p · OK пауза · ← → 10 с · CH ± серія · Назад');
-        }
-        var h = p.player.tech({IWillNotUseThisInPlugins:true}).hlsjs;
-        if (h && h.levels && h.levels.length) {
-          var top = h.levels.length - 1;
-          if (h.autoLevelEnabled || (h.currentLevel !== top && h.nextLevel !== top)) h.nextLevel = top;
+          show(ep.title + ' · ' + (ep.maxHeight || v.videoHeight) + 'p' + ' · OK пауза · ← → 10 с · CH ± серія · Назад');
         }
       } catch (ignore) {}
     }
@@ -1359,7 +1429,7 @@
   }
   function qualityRank(label) { return label === '4K' ? 2160 : parseInt(label, 10) || 0; }
   function qualityOf(src, episode, done) {
-    if (src === PARLORATE) return done('авто');
+    if (src === PARLORATE) return done(parQuality(episode) || '…');
     src.stream(episode, function (error, url, qualities) {
       var best = '';
       Object.keys(qualities || {}).forEach(function (q) { if (qualityRank(q) > qualityRank(best)) best = q; });
@@ -1495,6 +1565,45 @@
     var saved = (Lampa.Storage.get(CHOICE_KEY, '{}') || {})[movie.id] || {};
     var avail = {}, destroyed = false, manualSearch = false, allMode = !!Lampa.Storage.get(ALL_KEY, false);
 
+    var cancelProbe, pendingPar = [], activeEp, updateVoices;
+    function queuePar(ep, priority) {
+      if (!ep || ep === activeEp || ep.checked || parQuality(ep)) return;
+      var pos = pendingPar.indexOf(ep);
+      if (pos >= 0) pendingPar.splice(pos, 1);
+      if (priority) pendingPar.unshift(ep); else pendingPar.push(ep);
+      runPar();
+    }
+    function runPar() {
+      if (destroyed || closeFrame || activeEp || !pendingPar.length) return;
+      var ep = activeEp = pendingPar.shift();
+      cancelProbe = readParLevels(ep, function () {
+        activeEp = cancelProbe = null;
+        ep.checked = true;
+        runPar();
+        if (destroyed) return;
+        var state = avail.parlorate;
+        if (state && state.list) {
+          var best = 0;
+          state.list.forEach(function (v) { best = Math.max(best, qualityRank(parVoiceQuality(v))); });
+          state.quality = best ? best + 'p' : pendingPar.length || activeEp ? '…' : '';
+          refreshMenu(PARLORATE);
+        }
+        if (source === PARLORATE) {
+          paintPar();
+          _this.buildFilter();
+        }
+        if (updateVoices) updateVoices();
+      });
+    }
+    function paintPar() {
+      var voice = voices[voiceIndex];
+      if (!voice || !voice.episodes) return;
+      scroll.render().find('.cs-anitube__quality').each(function (i) {
+        var ep = voice.episodes[i];
+        if (ep) $(this).text(parQuality(ep) || (ep.checked ? '—' : '…'));
+      });
+    }
+
     function remember() {
       var all = Lampa.Storage.get(CHOICE_KEY, '{}') || {};
       saved = all[movie.id] = {source: source.name, title: titles[titleIndex] && String(titles[titleIndex].id), voice: voices[voiceIndex] && voices[voiceIndex].title,
@@ -1567,6 +1676,8 @@
           if (!found[i]) found[i] = null;
           show();
           avail[src.name] = state;
+          if (src === PARLORATE && state.list && !destroyed)
+            state.list.forEach(function (v) { queuePar(v.episodes[0], true); });
           if (!destroyed) { _this.buildFilter(); refreshMenu(src); }
           finished();
           worker();
@@ -1781,7 +1892,7 @@
         return {title: x.s.title + flag, subtitle: availText(x.s), source: x.s.name, selected: !allMode && x.s === source};
       })));
       var mine = avail[source.name];
-      filter.chosen('sort', [allMode ? 'Усі' : source.title + (mine && mine.quality ? ' · ' + mine.quality : '')]);
+      filter.chosen('sort', [allMode ? 'Усі' : source === PARLORATE ? shortSite(source) + ' ' + parVoiceQuality(voices[voiceIndex]) : source.title + (mine && mine.quality ? ' · ' + mine.quality : '')]);
       function group(title, stype, list, current) {
         return {title: title, subtitle: list[current] ? list[current].title : '', stype: stype,
           items: list.map(function (x, i) { return {title: x.title, selected: i === current, index: i}; })};
@@ -1842,7 +1953,7 @@
         if (over || --left) return;
         over = true; clearTimeout(timer);
         out.sort(function (a, b) {
-          return (a.src.russian ? 1 : 0) - (b.src.russian ? 1 : 0) || (a.voice.subs ? 1 : 0) - (b.voice.subs ? 1 : 0) ||
+          return (ruVoice(a) ? 1 : 0) - (ruVoice(b) ? 1 : 0) || (a.voice.subs ? 1 : 0) - (b.voice.subs ? 1 : 0) ||
             (qualityRank(avail[b.src.name].quality) || 900) - (qualityRank(avail[a.src.name].quality) || 900) || SOURCES.indexOf(a.src) - SOURCES.indexOf(b.src);
         });
         done(out);
@@ -1877,11 +1988,11 @@
     this.allButtons = function (sb, vb, now) {
       var S = now && now.season || (titles[titleIndex] ? titles[titleIndex].season || 1 : 1), list = allSeasons();
       sb.toggleClass('hide', !movie.name).find('div').text(String(S)).removeClass('hide');
-      var q = avail[source.name] && avail[source.name].quality;
+      var q = source === PARLORATE ? parVoiceQuality(now) : avail[source.name] && avail[source.name].quality;
       vb.removeClass('hide').find('div').text(now ? now.title : '').toggleClass('hide', !now);
       // "Сайт": where the chosen voice-over plays from; another site of the same voice-over is one press away.
       var wb = headButton('filter--cs-site', 'Сайт');
-      wb.removeClass('hide').find('div').text(source.title + (q ? ' ' + q : '')).removeClass('hide');
+      wb.removeClass('hide').find('div').text(shortSite(source) + (q ? ' ' + q : '')).removeClass('hide');
       // One row per studio: the same voice-over on several sites ("Amanogawa" on Mikai, AnimeUA, AnimeON)
       // is one row; picking it asks "Звідки" when there is a choice.
       function key(title) {
@@ -1897,7 +2008,10 @@
         });
         return rows;
       }
-      function where(e) { var qq = avail[e.src.name].quality; return e.src.title + (qq ? ' ' + qq : '') + (e.src.russian ? ' (рос.)' : ''); }
+      function where(e) {
+        var qq = e.src === PARLORATE ? parVoiceQuality(e.voice) : avail[e.src.name].quality;
+        return shortSite(e.src) + (qq ? ' ' + qq : '');
+      }
       function collect(n, done) { gather(n, done); }
       sb.off('hover:enter').on('hover:enter', function () {
         pick('Сезон', list.map(function (n) { return {title: 'Сезон ' + n, selected: n === S, season: n}; }), function (a) {
@@ -1911,8 +2025,18 @@
       vb.off('hover:enter').on('hover:enter', function () {
         collect(S, function (entries) {
           if (!entries.length) return Lampa.Noty.show('Озвучок не знайдено');
-          pick('Озвучка · сезон ' + S, studios(entries).map(function (row) {
-            return {title: row.title, subtitle: row.entries.map(where).join(' · '), selected: !!now && key(now.title) === row.key, row: row};
+          var rows = studios(entries);
+          updateVoices = function () {
+            $('.selectbox-item').each(function () {
+              var el = $(this), name = $.trim(el.find('.selectbox-item__title').text());
+              rows.forEach(function (row) {
+                if (name === row.title + (row.entries.every(ruVoice) ? ' (рос.)' : ''))
+                  el.find('.selectbox-item__subtitle').text(row.entries.map(where).join(' · '));
+              });
+            });
+          };
+          pick('Озвучка · сезон ' + S, rows.map(function (row) {
+            return {title: row.title + (row.entries.every(ruVoice) ? ' (рос.)' : ''), subtitle: row.entries.map(where).join(' · '), selected: !!now && key(now.title) === row.key, row: row};
           }), function (a) {
             var row = a.row;
             useEntry(row.entries[0]);
@@ -1927,7 +2051,7 @@
           var row = studios(entries).filter(function (r) { return now && r.key === key(now.title); })[0];
           if (!row) return Lampa.Noty.show('Цієї озвучки на інших сайтах немає');
           pick((now ? now.title : 'Озвучка') + ' — сайт', row.entries.map(function (e) {
-            return {title: e.src.title, subtitle: where(e).replace(e.src.title, '').trim() || 'якість невідома', selected: e.src === source, entry: e};
+            return {title: e.src.title, subtitle: where(e).replace(shortSite(e.src), '').trim() || 'якість невідома', selected: e.src === source, entry: e};
           }), function (b) { useEntry(b.entry); });
         });
       });
@@ -2002,7 +2126,7 @@
           var date = e.air_date ? e.air_date.split('-').reverse().join('.') : '';
           var item = Lampa.Template.get('cs_anitube_item', {
             title: episode.title, name: e.name && !/^(серія|епізод|episode)\s*\d+$/i.test(e.name) ? e.name : '',
-            info: label(voice), time: [e.runtime ? e.runtime + ' хв' : '', date].filter(Boolean).join(' · '), quality: voice.quality || ''
+            info: label(voice), time: [e.runtime ? e.runtime + ' хв' : '', date].filter(Boolean).join(' · '), quality: source === PARLORATE ? parQuality(episode) || '…' : voice.quality || ''
           });
           var img = item.find('img')[0], src = e.still_path ? Lampa.TMDB.image('t/p/w300' + e.still_path) : episode.poster || still;
           if (src) {
@@ -2012,11 +2136,12 @@
           }
           try { item.find('.cs-anitube__timeline').append(Lampa.Timeline.render(Lampa.Timeline.view(hash(episode.number)))); } catch (error) {}
           item.on('hover:enter', function () { _this.play(index); });
-          item.on('hover:focus', function (ev) { last = ev.target; scroll.update($(ev.target), true); });
+          item.on('hover:focus', function (ev) { last = ev.target; if (source === PARLORATE) queuePar(episode, true); scroll.update($(ev.target), true); });
           scroll.append(item);
         });
         _this.loading(false);
-        if (voice.quality === undefined) {
+        if (source === PARLORATE) voice.episodes.slice(0, 12).forEach(function (ep) { queuePar(ep); });
+        if (source !== PARLORATE && voice.quality === undefined) {
           voice.quality = '';
           qualityOf(source, voice.episodes[0], function (label) {
             voice.quality = label;
@@ -2033,9 +2158,16 @@
     this.play = function (index) {
       var voice = voices[voiceIndex], src = source;
       if (src === PARLORATE) {
+        if (cancelProbe) { cancelProbe(); pendingPar.unshift(activeEp); cancelProbe = activeEp = null; }
         if (!closeFrame) closeFrame = playParlorate(voice.episodes, index, function () {
-          closeFrame = null;
-          if (!destroyed) Lampa.Controller.toggle('content');
+          closeFrame = null; runPar();
+          if (!destroyed) {
+            if (source === PARLORATE && voices[voiceIndex] === voice) {
+              paintPar();
+              _this.buildFilter();
+            }
+            Lampa.Controller.toggle('content');
+          }
         });
         return;
       }
@@ -2112,7 +2244,7 @@
     this.render = function () { return files.render(); };
     this.pause = function () {};
     this.stop = function () {};
-    this.destroy = function () { destroyed = true; if (closeFrame) closeFrame(); files.destroy(); scroll.destroy(); };
+    this.destroy = function () { destroyed = true; if (cancelProbe) cancelProbe(); if (closeFrame) closeFrame(); files.destroy(); scroll.destroy(); };
   }
 
   var BUTTON = '<div class="full-start__button selector view--cs-anitube">' +
