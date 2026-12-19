@@ -397,10 +397,12 @@
     }
   };
 
-  // The title metadata has no resolutions. Cache only this episode and voice.
+  // The title metadata has no resolutions: what a player found is kept for the episode (this session)
+  // and for its voice-over (kept across launches, so the voice menu shows it at once next time).
+  function parVoiceKey(ep) { return 'cs_parq_' + String(ep.frame).replace(/&episode=\d+/, ''); }
   function parQuality(ep) {
     if (ep.maxHeight) return ep.maxHeight + 'p';
-    try { return sessionStorage.getItem('cs_max_' + ep.frame) || ''; } catch (ignore) { return ''; }
+    try { return sessionStorage.getItem('cs_max_' + ep.frame) || localStorage.getItem(parVoiceKey(ep)) || ''; } catch (ignore) { return ''; }
   }
   function parMax(h, ep, probe, wanted) {
     if (!h || !h.levels || !h.levels.length) return;
@@ -418,7 +420,7 @@
     var height = +h.levels[top].height;
     if (height > 0 && ep.maxHeight !== height) {
       ep.maxHeight = height;
-      try { sessionStorage.setItem('cs_max_' + ep.frame, height + 'p'); } catch (ignore) {}
+      try { sessionStorage.setItem('cs_max_' + ep.frame, height + 'p'); localStorage.setItem(parVoiceKey(ep), height + 'p'); } catch (ignore) {}
     }
     return choice;
   }
@@ -426,9 +428,8 @@
     var best = 0;
     (voice && voice.episodes || []).forEach(function (ep) { if (ep.maxHeight) best = Math.max(best, ep.maxHeight); });
     if (!best && voice && voice.episodes && voice.episodes.length) best = parseInt(parQuality(voice.episodes[0]), 10) || 0;
-    // Only a quality we checked: an unchecked voice shows none (it used to be "…", which never went away
-    // for the voices not opened, since only the open one is checked).
-    return best ? best + 'p' : '';
+    // Every voice-over is checked while the remote is idle (queueAllPar); until then "перевіряю".
+    return best ? best + 'p' : voice && voice.episodes && voice.episodes[0] && voice.episodes[0].checked ? '' : 'перевіряю';
   }
   function shortSite(src) {
     return src === PARLORATE ? 'Parlorate' : src === YUMMY ? 'Yummy' : src.title;
@@ -1944,18 +1945,21 @@
     var cancelProbe, pendingPar = [], activeEp, updateVoices, probeDelay;
     // Each hidden player loads a separate JS bundle: only a voice-over's first episode is probed, and
     // only while the remote is idle (see parLastKey); a press cancels it and it is tried again later.
-    function queuePar(ep) {
+    function needsPar(ep) { return ep && ep.frame && !ep.checked && ep !== activeEp && !parQuality(ep) && pendingPar.indexOf(ep) < 0; }
+    function queuePar(ep, last) {
+      if (needsPar(ep)) { if (last) pendingPar.push(ep); else pendingPar.unshift(ep); }
       clearTimeout(probeDelay);
-      pendingPar.length = 0;
-      if (!ep || ep === activeEp || ep.checked || parQuality(ep)) return;
+      if (!pendingPar.length || activeEp) return;
       (function wait() {
         probeDelay = setTimeout(function () {
-          if (destroyed || closeFrame || source !== PARLORATE || parQuality(ep)) return;
+          if (destroyed || closeFrame) return;
           if (Date.now() - parLastKey < PAR_IDLE) return wait();
-          pendingPar.push(ep);
           runPar();
         }, Math.max(800, PAR_IDLE - (Date.now() - parLastKey)));
       }());
+    }
+    function queueAllPar(list) {
+      (list || []).forEach(function (v) { if (v && v.episodes) queuePar(v.episodes[0], true); });
     }
     var keyHook = parKeyHook = function () {
       if (destroyed || !cancelProbe || !activeEp) return;
@@ -1964,18 +1968,19 @@
       queuePar(ep);
     };
     function runPar() {
+      while (pendingPar.length && parQuality(pendingPar[0])) pendingPar.shift();
       if (destroyed || closeFrame || activeEp || !pendingPar.length) return;
       var ep = activeEp = pendingPar.shift();
       cancelProbe = readParLevels(ep, function () {
         activeEp = cancelProbe = null;
         ep.checked = true;
-        runPar();
+        queuePar();
         if (destroyed) return;
         var state = avail.parlorate;
         if (state && state.list) {
           var best = 0;
           state.list.forEach(function (v) { best = Math.max(best, qualityRank(parVoiceQuality(v))); });
-          state.quality = best ? best + 'p' : pendingPar.length || activeEp ? '…' : '';
+          state.quality = best ? best + 'p' : '';
           refreshMenu(PARLORATE);
         }
         if (source === PARLORATE) {
@@ -2066,6 +2071,7 @@
           if (!found[i]) found[i] = null;
           show();
           avail[src.name] = state;
+          if (src === PARLORATE && state.list) queueAllPar(state.list);
           if (!destroyed) { _this.buildFilter(); refreshMenu(src); }
           finished();
           worker();
@@ -2414,6 +2420,7 @@
         collect(S, function (entries) {
           if (!entries.length) return Lampa.Noty.show('Озвучок не знайдено');
           var rows = studios(entries);
+          entries.forEach(function (e) { if (e.src === PARLORATE && e.voice.episodes) queuePar(e.voice.episodes[0], true); });
           updateVoices = function () {
             $('.selectbox-item').each(function () {
               var el = $(this), name = $.trim(el.find('.selectbox-item__title').text());
@@ -2528,7 +2535,7 @@
           scroll.append(item);
         });
         _this.loading(false);
-        if (source === PARLORATE) queuePar(voice.episodes[0]);
+        if (source === PARLORATE) { queuePar(voice.episodes[0]); queueAllPar(voices); }
         if (source !== PARLORATE && voice.quality === undefined) {
           voice.quality = '';
           qualityOf(source, voice.episodes[0], function (label) {
@@ -2555,7 +2562,7 @@
           return Lampa.Timeline.view(id, meta);
         };
         if (!closeFrame) closeFrame = playParlorate(voice.episodes, index, timelineFor, voice.title, function () {
-          closeFrame = null; runPar();
+          closeFrame = null; queuePar();
           if (!destroyed) {
             if (source === PARLORATE && voices[voiceIndex] === voice) {
               paintPar();
