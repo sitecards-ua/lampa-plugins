@@ -524,6 +524,37 @@
     box.id = 'cs-parlorate';
     box.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;background:black;z-index:2147483647';
     var progress, menu = false, selected = 2, lastOK = 0, shown = false, popup, hls, wanted = 0, retry = 0;
+    // Start-up trace for /tmp/claudespace-lampa.log: a few lines per opened episode, none per frame.
+    var evBase = 0, evCount = 0, evSeen = {}, evVideo, evHls;
+    function ev(name, detail) {
+      if (evCount >= 40) return;
+      evCount++;
+      log('parlorate +' + (Date.now() - evBase) + 'ms ' + name + (detail ? ' ' + detail : ''));
+    }
+    function once(name, detail) { if (!evSeen[name]) { evSeen[name] = true; ev(name, detail); } }
+    function state(v) {
+      if (!v) return 'no-video';
+      var b = [];
+      try { for (var j = 0; j < v.buffered.length; j++) b.push(v.buffered.start(j).toFixed(1) + '-' + v.buffered.end(j).toFixed(1)); } catch (ignore) {}
+      return 'rs=' + v.readyState + ' ns=' + v.networkState + ' t=' + (+v.currentTime || 0).toFixed(1) +
+        (v.paused ? ' paused' : '') + (v.seeking ? ' seeking' : '') + ' buf=[' + b.join(',') + ']' +
+        (v.videoHeight ? ' h=' + v.videoHeight : '') + (v.error ? ' err=' + v.error.code : '') +
+        (hls ? ' lvl=' + hls.currentLevel + '/' + hls.loadLevel + '/' + hls.manualLevel : '');
+    }
+    function watch(v, engine) {
+      if (v && v !== evVideo) {
+        evVideo = v;
+        ['loadedmetadata', 'canplay', 'playing', 'waiting', 'stalled', 'seeking', 'seeked', 'error'].forEach(function (name) {
+          v.addEventListener(name, function () { if (started || name === 'error') ev(name, state(v)); });
+        });
+      }
+      if (engine && engine !== evHls && engine.on) {
+        evHls = engine;
+        engine.on('hlsError', function (_, d) {
+          if (started || d && d.fatal) ev('hls-error', (d && d.type) + '/' + (d && d.details) + (d && d.fatal ? ' fatal' : ''));
+        });
+      }
+    }
     var previous = Lampa.Controller.enabled().name;
     var panel = Lampa.Template.get('player_panel');
     hint = panel[0];
@@ -715,6 +746,9 @@
       var timeline;
       try { timeline = timelineFor(episodes[n].number); } catch (ignore) {}
       progress = parProgress(timeline, true);
+      evBase = Date.now(); evCount = 0; evSeen = {};
+      ev('open', 'ep=' + episodes[n].number + ' voice=' + episodes[n].voice + (again ? ' retry' : '') +
+        ' saved=' + Math.round(timeline && timeline.time || 0));
       releaseParFrame(frame);
       frame = document.createElement('iframe');
       frame.tabIndex = -1;
@@ -815,12 +849,19 @@
       // A cold webOS decoder can stall before the first frame. Retry once with the saved timeline.
       if (started && !retry && Date.now() - started > 20000) {
         var loading = video();
-        if (!loading || !loading.paused || !clicked) { retry = 1; return open(index, true); }
+        if (!loading || !loading.paused || !clicked) {
+          ev('stuck', state(loading) + (clicked ? '' : ' not-clicked') + (legacy ? ' legacy' : ''));
+          retry = 1; return open(index, true);
+        }
       }
-      if (started && Date.now() - started > 40000) return close('Parlorate не запустив відео. Спробуйте іншу озвучку.');
+      if (started && Date.now() - started > 40000) {
+        ev('give-up', state(video()));
+        return close('Parlorate не запустив відео. Спробуйте іншу озвучку.');
+      }
       try {
         var w = frame.contentWindow, d = w.document, ep = episodes[index];
         if (w.location.origin !== 'https://ceramet.net' || !w.playerData) return;
+        once('page', d.readyState);
         if (!d.getElementById('cs-parlorate-ui')) {
           var css = d.createElement('style');
           css.id = 'cs-parlorate-ui';
@@ -838,17 +879,22 @@
         var ad = d.querySelector('video.v-player__video-vast.active');
         if (ad) ad.muted = true;
         var current = w.playerData.playlist.serial.current;
-        if (+current.episode !== ep.number || +current.voiceId !== ep.voice || +current.season !== ep.season)
+        if (+current.episode !== ep.number || +current.voiceId !== ep.voice || +current.season !== ep.season) {
+          ev('wrong-episode', current.season + '/' + current.episode + '/' + current.voiceId);
           return close('Parlorate відкрив іншу серію або озвучку');
+        }
         var v = video(), p = d.querySelector('.video-js');
         if (!v && !legacy && !w.BUILD_VERSION && d.readyState === 'complete') {
-          legacy = true; parLegacy(d);
+          legacy = true; parLegacy(d); ev('legacy');
         }
         if (!v || !p || !p.player) return;
+        once('video', state(v));
+        watch(v);
         if (!clicked) {
           var button = d.querySelector('.vjs-big-play-button');
           if (!button) return;
           clicked = true;
+          ev('click', v.paused ? 'paused' : 'already-playing');
           if (v.paused) button.click();
         }
         progress.tick(v);
@@ -862,9 +908,12 @@
           engine.config.maxBufferSize = 8000000;
           engine.config.backBufferLength = 12;
         }
+        if (engine && engine !== hls) once('hls', (engine.levels || []).length + ' levels');
         hls = engine;
+        watch(v, engine);
         if (v.currentTime > 0 && !v.seeking && v.readyState >= 2) parMax(hls, ep, false, wanted);
         if (started && v.videoHeight && v.currentTime > 0 && !v.seeking && v.readyState >= 2) {
+          ev('started', state(v));
           started = 0;
           show();
         }
