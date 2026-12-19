@@ -1489,7 +1489,7 @@
         return {title: x.s.title + flag, subtitle: availText(x.s), source: x.s.name, selected: !allMode && x.s === source};
       })));
       var mine = avail[source.name];
-      filter.chosen('sort', [(allMode ? 'Усі · ' : '') + source.title + (mine && mine.quality ? ' · ' + mine.quality : '')]);
+      filter.chosen('sort', [allMode ? 'Усі' : source.title + (mine && mine.quality ? ' · ' + mine.quality : '')]);
       function group(title, stype, list, current) {
         return {title: title, subtitle: list[current] ? list[current].title : '', stype: stype,
           items: list.map(function (x, i) { return {title: x.title, selected: i === current, index: i}; })};
@@ -1585,13 +1585,31 @@
     this.allButtons = function (sb, vb, now) {
       var S = now && now.season || (titles[titleIndex] ? titles[titleIndex].season || 1 : 1), list = allSeasons();
       sb.toggleClass('hide', !movie.name).find('div').text(String(S)).removeClass('hide');
+      var q = avail[source.name] && avail[source.name].quality;
       vb.removeClass('hide').find('div').text(now ? now.title : '').toggleClass('hide', !now);
+      vb.find('span').text('Озвучка · ' + source.title + (q ? ' ' + q : ''));
+      // One row per studio: the same voice-over on several sites ("Amanogawa" on Mikai, AnimeUA, AnimeON)
+      // is one row; picking it asks "Звідки" when there is a choice.
+      function key(title) {
+        var t = String(title || '').toLowerCase(), subs = /субтитр/.test(t);
+        return (subs ? 'sub:' : '') + t.replace(/субтитри|субтитр\S*/g, '').replace(/[^a-zа-яіїєґё0-9]+/g, '');
+      }
+      function studios(entries) {
+        var rows = [], byKey = {};
+        entries.forEach(function (e) {
+          var k = key(e.voice.title);
+          if (!byKey[k]) { byKey[k] = {title: e.voice.title, key: k, entries: []}; rows.push(byKey[k]); }
+          if (!byKey[k].entries.some(function (x) { return x.src === e.src; })) byKey[k].entries.push(e);
+        });
+        return rows;
+      }
+      function where(e) { var qq = avail[e.src.name].quality; return e.src.title + (qq ? ' ' + qq : '') + (e.src.russian ? ' (рос.)' : ''); }
       function collect(n, done) { Lampa.Noty.show('Збираю озвучки з усіх сайтів…'); gather(n, done); }
       sb.off('hover:enter').on('hover:enter', function () {
         pick('Сезон', list.map(function (n) { return {title: 'Сезон ' + n, selected: n === S, season: n}; }), function (a) {
           collect(a.season, function (entries) {
             if (!entries.length) return Lampa.Noty.show('Сезон ' + a.season + ': озвучок не знайдено');
-            var same = entries.filter(function (e) { return now && e.voice.title === now.title; })[0];
+            var same = entries.filter(function (e) { return now && key(e.voice.title) === key(now.title); })[0];
             useEntry(same || entries[0]);
           });
         });
@@ -1599,16 +1617,25 @@
       vb.off('hover:enter').on('hover:enter', function () {
         collect(S, function (entries) {
           if (!entries.length) return Lampa.Noty.show('Озвучок не знайдено');
-          pick('Озвучка · сезон ' + S, entries.map(function (e, i) {
-            var q = avail[e.src.name].quality;
-            return {title: e.voice.title, subtitle: e.src.title + (q ? ' · ' + q : '') + (e.src.russian ? ' · рос.' : ''), selected: e.src === source && now && e.voice.title === now.title, entry: e};
-          }), function (a) { useEntry(a.entry); });
+          pick('Озвучка · сезон ' + S, studios(entries).map(function (row) {
+            return {title: row.title, subtitle: row.entries.map(where).join(' · '), selected: !!now && key(now.title) === row.key, row: row};
+          }), function (a) {
+            var row = a.row;
+            if (row.entries.length === 1) return useEntry(row.entries[0]);
+            setTimeout(function () {
+              // First "Найкраще" (the best site, focused): OK twice plays it; below — each site to pick.
+              pick(row.title + ' — звідки', [{title: 'Найкраще — ' + where(row.entries[0]), subtitle: 'вибрати сайт автоматично', selected: true, entry: row.entries[0]}].concat(row.entries.map(function (e) {
+                return {title: e.src.title, subtitle: where(e).replace(e.src.title, '').trim() || 'якість невідома', entry: e};
+              })), function (b) { useEntry(b.entry); });
+            }, 50);
+          });
         });
       });
     };
     this.headButtons = function (seasons, now) {
       var sb = headButton('filter--cs-season', 'Сезон'), vb = headButton('filter--cs-voice', 'Озвучка');
       if (allMode) return this.allButtons(sb, vb, now);
+      vb.find('span').text('Озвучка');
       var seasonItems = seasons.length ? seasons.map(function (s) { return {title: 'Сезон ' + s, selected: now && now.season === s, season: s}; })
         : titles.map(function (t, i) { return {title: titleLabel(t, i), subtitle: titleLabel(t, i) !== t.title ? t.title : '', selected: i === titleIndex, index: i}; });
       var seasonNow = seasons.length ? (now ? 'Сезон ' + now.season : '') : titles[titleIndex] ? titleLabel(titles[titleIndex], titleIndex) : '';
