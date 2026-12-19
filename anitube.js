@@ -410,7 +410,7 @@
     }
   };
   // YummyAni (yummyani.me, Russian): the site's public API api.yani.tv lists every episode of every
-  // voice-over with its player; the Kodik ones are taken.
+  // voice-over with its player; Kodik and Aksor ones are taken.
   var YANI = {
     name: 'yani', title: 'YummyAni', api: 'https://api.yani.tv', russian: true,
     // The API names titles in the asking browser's language; the TV asks for Ukrainian, which gives the
@@ -426,15 +426,19 @@
     voices: function (item, done) {
       getJson(YANI.api + '/anime/' + item.id + '/videos', function (error, data) {
         if (error) return done(error);
+        // Kodik (720p) and Aksor (1080p, through our helper) per voice-over: an episode keeps both, and
+        // plays Aksor when it has it.
         var groups = {}, order = [];
         ((data && data.response) || []).forEach(function (v) {
-          if (!v.data || !/kodik/i.test(v.data.player || '') || !v.iframe_url) return;
+          var player = (v.data && v.data.player) || '', aksor = /aksor/i.test(player) && /\/video\/([0-9a-f]{32})/.exec(v.iframe_url || '');
+          if (!v.iframe_url || !(aksor || /kodik/i.test(player))) return;
           var dub = v.data.dubbing || 'Kodik', subs = /^Субтитр/i.test(dub), number = +v.number || 0;
-          var title = dub.replace(/^(Озвучка|Субтитры)\s+/i, '') + (subs ? ' (субтитри)' : '');
+          var title = dub.replace(/^(Озвучка|Субтитры)(\s+|$)/i, '') || 'Субтитри';
+          if (subs && title !== 'Субтитри') title += ' (субтитри)';
           if (!groups[title]) { groups[title] = {title: title, subs: subs, episodes: [], seen: {}}; order.push(title); }
-          if (groups[title].seen[number]) return;
-          groups[title].seen[number] = true;
-          groups[title].episodes.push({title: number + ' серія', number: number, link: v.iframe_url});
+          var g = groups[title], e = g.seen[number];
+          if (!e) { e = g.seen[number] = {title: number + ' серія', number: number}; g.episodes.push(e); }
+          if (aksor) { if (!e.aksor) e.aksor = aksor[1]; } else if (!e.link) e.link = v.iframe_url;
         });
         done(null, order.map(function (t) {
           var g = groups[t];
@@ -444,7 +448,22 @@
       });
     },
     queries: function (n) { return [n.ru, n.en, n.romaji]; },
-    stream: function (episode, done) { kodikStream(episode.link, done); }
+    stream: function (episode, done) {
+      if (!episode.aksor) return kodikStream(episode.link, done);
+      getJson(HELPER + '/aksor/api/' + episode.aksor, function (error, data) {
+        var q = (data && data.qualities) || {}, qualities = {}, url = '', top = 0;
+        ['q360', 'q480', 'q720', 'q1080'].forEach(function (k) {
+          if (!q[k]) return;
+          // '.mpd' escaped: Lampa's player takes an address that mentions .mpd for DASH and then plays nothing.
+          var n = +k.slice(1), link = HELPER + '/aksor/master.m3u8?u=' + encodeURIComponent(q[k]).replace(/\./g, '%2E');
+          qualities[qualityName(n)] = link;
+          if (n > top) { top = n; url = link; }
+        });
+        if (url) return done(null, url, qualities);
+        if (episode.link) return kodikStream(episode.link, done);
+        done(error || 'Aksor не дав відео');
+      });
+    }
   };
   // UAFlix (uafix.net, Ukrainian films and series): a DLE site; a title holds all its seasons, each
   // episode is its own page with one player — ZetVideo (plain HLS, any origin) or ASHDI (fails here).
