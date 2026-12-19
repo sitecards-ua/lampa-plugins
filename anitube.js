@@ -449,6 +449,10 @@
     } catch (ignore) {}
     if (f.parentNode) f.parentNode.removeChild(f);
   }
+  // A hidden player loads a whole JS bundle and blocks the TV's page for seconds (menu stalls of 2–3 s,
+  // dropped remote presses, 19.12.2026): quality probes wait for the remote to be idle and stop on a press.
+  var parLastKey = 0, parKeyHook = null, PAR_IDLE = 3000;
+  if (window.addEventListener) window.addEventListener('keydown', function () { parLastKey = Date.now(); if (parKeyHook) parKeyHook(); }, true);
   function readParLevels(ep, done) {
     var f = document.createElement('iframe'), legacy = false, requested = false, end = Date.now() + 14000;
     f.style.cssText = 'position:fixed;left:-900px;width:600px;height:330px;pointer-events:none';
@@ -1916,17 +1920,27 @@
     var avail = {}, destroyed = false, manualSearch = false, allMode = !!Lampa.Storage.get(ALL_KEY, false);
 
     var cancelProbe, pendingPar = [], activeEp, updateVoices, probeDelay;
-    // Each hidden player loads a separate JS bundle. Probe only the settled selection.
+    // Each hidden player loads a separate JS bundle: only a voice-over's first episode is probed, and
+    // only while the remote is idle (see parLastKey); a press cancels it and it is tried again later.
     function queuePar(ep) {
       clearTimeout(probeDelay);
       pendingPar.length = 0;
       if (!ep || ep === activeEp || ep.checked || parQuality(ep)) return;
-      probeDelay = setTimeout(function () {
-        if (destroyed || closeFrame || source !== PARLORATE || parQuality(ep)) return;
-        pendingPar.push(ep);
-        runPar();
-      }, 800);
+      (function wait() {
+        probeDelay = setTimeout(function () {
+          if (destroyed || closeFrame || source !== PARLORATE || parQuality(ep)) return;
+          if (Date.now() - parLastKey < PAR_IDLE) return wait();
+          pendingPar.push(ep);
+          runPar();
+        }, Math.max(800, PAR_IDLE - (Date.now() - parLastKey)));
+      }());
     }
+    var keyHook = parKeyHook = function () {
+      if (destroyed || !cancelProbe || !activeEp) return;
+      var ep = activeEp;
+      cancelProbe(); cancelProbe = activeEp = null;
+      queuePar(ep);
+    };
     function runPar() {
       if (destroyed || closeFrame || activeEp || !pendingPar.length) return;
       var ep = activeEp = pendingPar.shift();
@@ -2488,7 +2502,7 @@
           }
           try { item.find('.cs-anitube__timeline').append(Lampa.Timeline.render(Lampa.Timeline.view(hash(episode.number)))); } catch (error) {}
           item.on('hover:enter', function () { _this.play(index); });
-          item.on('hover:focus', function (ev) { last = ev.target; if (source === PARLORATE) queuePar(episode); scroll.update($(ev.target), true); });
+          item.on('hover:focus', function (ev) { last = ev.target; scroll.update($(ev.target), true); });
           scroll.append(item);
         });
         _this.loading(false);
@@ -2606,7 +2620,7 @@
     this.render = function () { return files.render(); };
     this.pause = function () {};
     this.stop = function () {};
-    this.destroy = function () { destroyed = true; clearTimeout(probeDelay); if (cancelProbe) cancelProbe(); if (closeFrame) closeFrame(); files.destroy(); scroll.destroy(); };
+    this.destroy = function () { destroyed = true; if (parKeyHook === keyHook) parKeyHook = null; clearTimeout(probeDelay); if (cancelProbe) cancelProbe(); if (closeFrame) closeFrame(); files.destroy(); scroll.destroy(); };
   }
 
   var BUTTON = '<div class="full-start__button selector view--cs-anitube">' +
