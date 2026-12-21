@@ -3683,6 +3683,17 @@
     '<rect x="6" y="3" width="12" height="18" style="fill:#0057b7"/>' +
     '<path d="M2.5 5.5h2v2.5h-2zM2.5 10.75h2v2.5h-2zM2.5 16h2v2.5h-2zM19.5 5.5h2v2.5h-2zM19.5 10.75h2v2.5h-2zM19.5 16h2v2.5h-2z" style="fill:#0d2d52"/>' +
     '<path d="M9.5 8l6 4-6 4z" style="fill:#fff"/></svg><span>Кіно UA</span></div>';
+  // Lampa keeps "Торренти" inside the "Дивитись" menu. A button of its own stands next to "Кіно UA" and
+  // presses Lampa's one (which stays in the menu: episodes of a card open torrents through it too).
+  function torrentButton(render) {
+    var own = render.find('.buttons--container > .view--torrent.selector').not('.hide').first();
+    if (!own.length || render.find('.view--cs-torrent').length) return null;
+    var button = $('<div class="full-start__button selector view--cs-torrent"><span></span></div>');
+    button.prepend(own.find('svg').first().clone());
+    button.find('span').text('Торенти');
+    button.on('hover:enter', function () { own.trigger('hover:enter'); });
+    return button;
+  }
   function addButton(e) {
     if (e.type !== 'complite') return;
     try {
@@ -3696,11 +3707,21 @@
       // whichever copy is on the page now is moved, and nothing is inserted a second time.
       var row = render.find('.full-start-new__buttons, .full-start__buttons').first(), first = row.children('.selector').first();
       if (first.length) first.before(button); else row.append(button);
+      var torrent = torrentButton(render);
+      if (torrent) button.after(torrent);
+      // Back from the torrents or the list returns to the button that was pressed, as with Lampa's own ones.
+      [button, torrent].forEach(function (b) {
+        if (b) b.on('hover:focus', function () { try { e.link.items[0].last = this; } catch (error) {} });
+      });
       function toFront() {
         var now = render.find('.view--cs-anitube').first();
         if (now.length && now.prev().length) now.parent().prepend(now);
+        var near = render.find('.view--cs-torrent').first();
+        if (now.length && near.length && now.next()[0] !== near[0]) now.after(near);
         // It looks focused, but Lampa may still hold the element the copy replaced: OK would do nothing.
-        if (now.hasClass('focus')) { try { Navigator.focus(now[0]); } catch (error) { log('focus ' + error); } }
+        [now, near].forEach(function (b) {
+          if (b.hasClass('focus')) { try { Navigator.focus(b[0]); } catch (error) { log('focus ' + error); } }
+        });
       }
       [300, 1000, 2500].forEach(function (ms) { setTimeout(toFront, ms); });
     } catch (error) { log('button ' + error); }
