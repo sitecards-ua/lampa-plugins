@@ -1,0 +1,141 @@
+diff --git a/browser-helper/helper.js b/browser-helper/helper.js
+index 6226a91..dc412b7 100644
+--- a/browser-helper/helper.js
++++ b/browser-helper/helper.js
+@@ -374,2 +374,45 @@ var ISRG_ROOT = (function () { try { return fs.readFileSync(path.join(__dirname,
+ var animeFiles = Object.create(null), animeKeys = [];
++// The secondary CDN requires TLS 1.3. Keep this child only while the TV uses it.
++var videoBridge, videoPort, videoWait = [], videoIdle, videoActive = 0;
++function idleVideoBridge() {
++  clearTimeout(videoIdle);
++  if (videoActive || !videoBridge) return;
++  videoIdle = setTimeout(function () {
++    if (!videoActive && videoBridge) { videoBridge.stdin.end(); videoBridge = null; videoPort = null; }
++  }, 60000);
++}
++function videoTransport(done) {
++  clearTimeout(videoIdle);
++  if (videoPort) return done(videoPort);
++  videoWait.push(done);
++  if (videoBridge) return;
++  var child, timer, output = '';
++  function finish(port) {
++    if (child !== videoBridge) return;
++    clearTimeout(timer);
++    videoPort = port;
++    if (!port) videoBridge = null;
++    var list = videoWait; videoWait = [];
++    list.forEach(function (fn) { fn(port); });
++    idleVideoBridge();
++  }
++  try {
++    var exe = '/tmp/claudespace-video-' + crypto.randomBytes(8).toString('hex');
++    fs.writeFileSync(exe, fs.readFileSync(path.join(__dirname, 'bin','animelib-arm')), {flag:'wx',mode:448});
++    child = videoBridge = require('child_process').spawn(exe, [path.join(__dirname,'isrg-root-x1.pem')], {stdio:['pipe','pipe','ignore']});
++    fs.unlinkSync(exe);
++    child.stdin.on('error', function () {});
++    child.on('exit', function () { finish(null); });
++    child.on('error', function () { finish(null); });
++    timer = setTimeout(function () { child.kill(); finish(null); }, 6000);
++    child.stdout.on('data', function (buf) {
++      output += buf.toString();
++      if (/^[0-9]+\n$/.test(output)) finish(Number(output));
++    });
++  } catch (e) {
++    note('video transport '+e.message);
++    if (!child) videoBridge = child;
++    finish(null);
++  }
++}
+ function rememberAnimeFiles(data) {
+@@ -489,3 +532,14 @@ http.createServer(function (req, res) {
+     }).on('error', function (e) { res.writeHead(502, headers); res.end(String(e.message)); });
+-  } else if (req.method === 'GET' && (m = /^\/animelib(\/api\/(anime\?q=[^&]+|episodes\?anime_id=[0-9a-z-]+|episodes\/\d+))$/.exec(req.url))) {
++  } else if (req.method === 'GET' && (m = /^\/animelib(\/uploads\/anime\/\d+\/cover\/[a-zA-Z0-9_-]{1,100}\.(?:jpg|jpeg|webp|png))$/.exec(req.url))) {
++    var coverReq = https.get({host:'cover.cdnlibs.org',path:m[1],ca:ISRG_ROOT,headers:{Referer:'https://animelib.org/','User-Agent':'Mozilla/5.0 (Web0S; Linux/SmartTV)'}},function(r){
++      if (r.statusCode !== 200 || !/^image\/(jpeg|png|webp)/i.test(r.headers['content-type'] || '')) {
++        r.resume();res.writeHead(502,headers);res.end();return;
++      }
++      headers['Cache-Control']='public, max-age=86400';
++      headers['Content-Type']=r.headers['content-type'];
++      res.writeHead(200,headers);r.on('error',function(){res.end()});r.pipe(res);
++    });
++    coverReq.on('error',function(){if(!res.headersSent)res.writeHead(502,headers);res.end()});
++    coverReq.setTimeout(9000,function(){coverReq.abort()});
++  } else if (req.method === 'GET' && (m = /^\/animelib(\/api\/(anime\?q=[^&]+|anime\?page=[1-9][0-9]{0,3}|episodes\?anime_id=[0-9a-z-]+|episodes\/\d+))$/.exec(req.url))) {
+     // AnimeLib's API answers only with its site's Referer. Its certificate comes from ISRG Root X1,
+@@ -547,2 +601,22 @@ http.createServer(function (req, res) {
+     var location = animeLocation(vpath);
++    if (location.host === 'video2.cdnlibs.org') {
++      var relay, released = false;
++      videoActive++;
++      function release() {
++        if (released) return;
++        released = true; videoActive--; idleVideoBridge();
++        if (relay) relay.abort();
++      }
++      res.on('close', release); res.on('finish', release);
++      videoTransport(function (port) {
++        if (released) return;
++        if (!port) { res.writeHead(502, headers); res.end(); return; }
++        relay = http.get({host:'127.0.0.1',port:port,path:vpath,headers:vh},function(r){
++          ['content-type','content-length','content-range','accept-ranges'].forEach(function(k){if(r.headers[k])headers[k]=r.headers[k];});
++          res.writeHead(r.statusCode,headers);
++          r.on('error',function(){res.end();}); r.pipe(res);
++        }).on('error',function(){if(!released){if(!res.headersSent)res.writeHead(502,headers);res.end();}});
++      });
++      return;
++    }
+     var up = https.get({host: location.host, path: location.path, ca: ISRG_ROOT, headers: vh}, function (r) {
+@@ -595,6 +669,6 @@ http.createServer(function (req, res) {
+     }).on('error', function (e) { note('yummy ' + e.message); res.writeHead(502, headers); res.end(String(e.message)); });
+-  } else if (req.method === 'GET' && (m = /^\/zetvideo\/vod\/(\d+)$/.exec(req.url))) {
++  } else if (req.method === 'GET' && (m = /^\/zetvideo\/(vod|serial)\/(\d+)$/.exec(req.url))) {
+     // ZetVideo (UAFlix's player) names the stream only to UAFlix's pages (Referer). Its certificate
+     // comes from ISRG Root X1; the stream itself needs neither.
+-    https.get({host: 'zetvideo.net', path: '/vod/' + m[1], ca: ISRG_ROOT,
++    https.get({host: 'zetvideo.net', path: '/' + m[1] + '/' + m[2], ca: ISRG_ROOT,
+       headers: {'Referer': 'https://uafix.net/', 'User-Agent': 'Mozilla/5.0 (Web0S; Linux/SmartTV)'}}, function (r) {
+diff --git a/browser/appinfo.json b/browser/appinfo.json
+index 59227dd..86ca1f0 100644
+--- a/browser/appinfo.json
++++ b/browser/appinfo.json
+@@ -2,3 +2,3 @@
+   "id": "com.claudespace.tvbrowser",
+-  "version": "0.4.38",
++  "version": "0.4.43",
+   "vendor": "Claude Space",
+diff --git a/lampa2/appinfo.json b/lampa2/appinfo.json
+index 5bdac75..02b0c5e 100644
+--- a/lampa2/appinfo.json
++++ b/lampa2/appinfo.json
+@@ -2,3 +2,3 @@
+   "id": "com.claudespace.lampa2",
+-  "version": "1.1.1",
++  "version": "1.1.19",
+   "vendor": "Claude Space",
+diff --git a/lampa2/index.html b/lampa2/index.html
+index b0ce8b2..1abe94e 100644
+--- a/lampa2/index.html
++++ b/lampa2/index.html
+@@ -15,2 +15,20 @@
+ <script>
++// Prepare Lampa's document-level HoverSwitcher before drawing the menu.
++// No key code, no bubbling to the window Keypad and no navigation.
++(function(){
++  var active=true;
++  function stop(){
++    active=false;
++    ['keydown','mousemove','touchmove'].forEach(function(k){document.removeEventListener(k,stop,true)});
++  }
++  ['keydown','mousemove','touchmove'].forEach(function(k){document.addEventListener(k,stop,true)});
++  (function ready(n){
++    if(!active)return;
++    if(!window.appready&&n)return setTimeout(function(){ready(n-1)},100);
++    stop();
++    if(!window.appready||document.hidden||document.querySelector('video')||/INPUT|TEXTAREA/.test((document.activeElement||{}).tagName))return;
++    document.dispatchEvent(new Event('keydown',{bubbles:false}));
++  })(400);
++})();
++
+ window.youtube_lazy_load = true;

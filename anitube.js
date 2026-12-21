@@ -996,8 +996,8 @@
 
   // LG 55UK6500, webOS 4. Inspect AVC metadata before letting the hardware decoder
   // see a UHD stream. A failed start can freeze this TV before an error is delivered.
-  function animeSpsOK(bytes) {
-    if (bytes.length < 8 || (bytes[0] & 31) !== 7 || bytes[3] !== 51) return false;
+  function animeSpsOK(bytes, hd) {
+    if (bytes.length < 8 || (bytes[0] & 31) !== 7 || (hd ? bytes[3]>51 : bytes[3] !== 51)) return false;
     var rbsp = [], bit = 0;
     for (var n = 4; n < bytes.length; n++) {
       if (bytes[n] === 3 && !bytes[n-1] && !bytes[n-2]) continue;
@@ -1019,7 +1019,7 @@
         if (ue() !== 1 || ue() || ue() || read() || read()) return false; // 8-bit 4:2:0
       } else if (bytes[1] !== 77) return false;
       if (ue() > 12 || ue() !== 0 || ue() > 12) return false;
-      var refs = ue();
+      var refs = ue(); if(hd)return refs>0 && refs<=6;
       // At 3840x2160 level 5.1 permits floor(184320 / 32400) = 5.
       // Only four have played successfully here. Keep the untested case on HD.
       return refs > 0 && refs <= 4 && !read() && ue() === 239 && ue() === 134 && read() === 1;
@@ -1027,7 +1027,7 @@
   }
 
   // Inspect one small range, or two when the MP4 index follows the media data.
-  function animeUhdProbe(url, done) {
+  function animeUhdProbe(url, done, hd) {
     var finished = false, active, deadline = Date.now() + 3500;
     function finish(ok) { if (!finished) { finished = true; done(ok); } }
     function range(start) {
@@ -1056,10 +1056,10 @@
           if (tag === 'moov') {
             var j = s.indexOf('stsd', i + 8), k = s.indexOf('avcC', j + 48);
             if (j < 0 || s.substr(j + 16,4) !== 'avc1' || k < j + 48 || k + 12 > a.length ||
-                d.getUint16(j+44) !== 3840 || d.getUint16(j+46) !== 2160 || (a[k+9] & 31) !== 1) break;
+                (hd ? d.getUint16(j+44)>1920 || d.getUint16(j+46)>1080 : d.getUint16(j+44) !== 3840 || d.getUint16(j+46) !== 2160) || (a[k+9] & 31) !== 1) break;
             var end = k + 12 + d.getUint16(k+10);
             if (end > a.length || end > i + size || end > k - 4 + d.getUint32(k-4)) break;
-            return finish(animeSpsOK(a.subarray(k+12, end)));
+            return finish(animeSpsOK(a.subarray(k+12, end),hd));
           }
           i += size;
         }
@@ -1075,6 +1075,24 @@
     };
   }
 
+  var hdCache={},labelCache={};
+  function animeHD(url,done){
+    if(hdCache[url]&&Date.now()-hdCache[url].time<600000)return done(hdCache[url].ok);
+    animeUhdProbe(url,function(ok){
+      if(Object.keys(hdCache).length>180)hdCache={};
+      hdCache[url]={ok:ok,time:Date.now()};done(ok);
+    },true);
+  }
+  function resolveLabel(ep,done){
+    var k=ep.id+'|'+ep.team,old=labelCache[k];
+    if(old&&Date.now()-old.time<300000)return done(old.label);
+    ANIMELIB.stream(ep,function(err,url,q){
+      var label=err?'—':Object.keys(q||{}).sort(function(a,b){return qualityRank(b)-qualityRank(a)})[0]||'—';
+      if(Object.keys(labelCache).length>250)labelCache={};
+      if(!err)labelCache[k]={label:label,time:Date.now()};
+      done(label);
+    },true);
+  }
   var animeRejected = Object.create(null);
   var animePassed = Object.create(null);
   // This particular encode repeatedly failed even with the original HD-only player on LG.
@@ -1175,42 +1193,75 @@
     },
     queries: function (n) { return [n.en, n.romaji, n.ru]; },
     stream: function (episode, done, preview) {
-      getJson(ANIMELIB.api + '/episodes/' + episode.id, function (error, data) {
-        if (error) return done(error);
-        var players = (((data && data.data) || {}).players || []).filter(function (p) { return p.team && p.team.name === episode.team; });
-        var own = players.filter(function (p) { return p.player === 'Animelib' && p.video && p.video.quality && p.video.quality.length; })[0];
-        if (own) {
-          var qualities = {}, url = '', top = 0, uhd = '';
-          own.video.quality.forEach(function (v) {
-            if (!v || !v.href || animeBadHD(v) || !(+v.quality > 0)) return;
-            var link = HELPER + '/animelib/video?p=' + encodeURIComponent(v.href);
-            uhd = animeCandidate(v) || uhd;
-            if (+v.quality > 1080) return;
-            qualities[qualityName(v.quality)] = link;
-            if (+v.quality > top) { top = +v.quality; url = link; }
-          });
-          if (url) {
-            if (preview || !uhd || (top !== 1080 && !(top === 720 && own.video.quality.some(animeBadHD))) || animeRejected[uhd] ||
-                !system || system.identifier !== 'com.claudespace.lampa2') return done(null, url, qualities);
-            return animeCheck(uhd, function (ok) {
-              if (!ok) return done(null, url, qualities);
-              // Lampa substitutes the global numeric default (1080) for an explicit
-              // URL. Use descriptive menu labels only on this verified UHD item.
-              var menu = {'4K': uhd};
-              Object.keys(qualities).forEach(function (q) {
-                menu[(q === '1080p' ? 'Full HD ' : q === '720p' ? 'HD ' : 'SD ') + q] = qualities[q];
+      var id = episode.id, team = episode.team;
+      getJson(ANIMELIB.api + '/episodes/' + id, function (err, data) {
+        if (err) return done(err);
+        var rows = (((data || {}).data || {}).players || []).filter(function (p) { return p.team && p.team.name === team; });
+        var own = rows.filter(function (p) { return p.player === 'Animelib' && p.video && Array.isArray(p.video.quality); })[0];
+        var kodik = rows.filter(function (p) { return p.player === 'Kodik' && p.src; })[0];
+        var menu = {}, uhd = '', list = [];
+        function fallback() {
+          if (!kodik) return done('Немає сумісного відео цієї озвучки');
+          kodikStream(kodik.src, function (error, url, q) { done(error, url, q, false); });
+        }
+        if (!own) return fallback();
+        own.video.quality.forEach(function (v) {
+          if (!v || !v.href) return;
+          uhd = animeCandidate(v) || uhd;
+          if (+v.quality <= 1080 && +v.quality >= 360 && !animeBadHD(v)) {
+            list.push({h:+v.quality,url:HELPER + '/animelib/video?p=' + encodeURIComponent(v.href)});
+          }
+        });
+        list.sort(function(a,b){return b.h-a.h;});
+        function finish(high, hd) {
+          if (!high && !hd) return fallback();
+          if(high && !hd && !preview && kodik){
+            var sent=false;
+            function deliver(q){
+              if(sent)return;
+              sent=true;clearTimeout(timer);
+              var first='';
+              ['720p','480p','360p'].forEach(function(k){
+                if(!q||!q[k])return;
+                if(!first)first=q[k];
+                menu[(k==='720p'?'HD ':'SD ')+k]=q[k];
               });
-              animeStartGuard(uhd, url, menu);
-              done(null, uhd, menu);
+              if(first)animeStartGuard(high,first,menu);
+              done(null,high,menu,true);
+            }
+            menu['4K']=high;
+            var timer=setTimeout(deliver,2400);
+            return kodikStream(kodik.src,function(e,u,q){deliver(q)});
+          }
+          if (high) {
+            menu['4K'] = high;
+            if (hd) {
+              menu[(hd.h===1080?'Full HD ':hd.h===720?'HD ':'SD ')+qualityName(hd.h)] = hd.url;
+              if (!preview) animeStartGuard(high, hd.url, menu);
+            }
+          } else menu[qualityName(hd.h)] = hd.url;
+          done(null, high || hd.url, menu, true);
+        }
+        function lower(high) {
+          if (preview && high) return finish(high);
+          function next() {
+            var v = list.shift();
+            if (!v) return finish(high);
+            animeHD(v.url,function(ok) {
+              if (ok) return finish(high,v);
+              if (kodik || high) return finish(high);
+              next();
             });
           }
+          next();
         }
-        var player = players.filter(function (p) { return p.player === 'Kodik' && p.src; })[0];
-        if (!player) return done('у цієї серії немає озвучки ' + episode.team);
-        kodikStream(player.src, done);
+        if (uhd && !animeRejected[uhd]) animeCheck(uhd,function(ok){lower(ok?uhd:'');});
+        else lower('');
       });
     }
   };
+
+
   // YummyAni (yummyani.me, Russian): the site's public API api.yani.tv lists every episode of every
   // voice-over with its player; Kodik and Aksor ones are taken.
   var YANI = {
@@ -2179,9 +2230,362 @@
     if (!saved.movie || !(Date.now() - saved.at < 120000)) return;
     Lampa.Storage.set(RESUME_KEY, {});
     var movie = saved.movie;
+    if(movie.source==='animelib'){
+      Lampa.Activity.push({url:'',title:'Кіно UA',component:'cs_anitube',movie:movie,csPick:movie.csUhdPick,page:1});return;
+    }
     log('resume ' + (movie.title || movie.name));
     Lampa.Activity.push({url: '', component: 'full', id: movie.id, method: movie.name ? 'tv' : 'movie', card: movie, source: movie.source || 'tmdb'});
     setTimeout(function () { Lampa.Activity.push({url: '', title: 'Кіно UA', component: 'cs_anitube', movie: movie, page: 1}); }, 1500);
+  }
+
+  // The older feed only checked what the site advertised. Never import it as verified.
+  var DISC_KEY='cs_uhd_files_3';
+  function verifiedTrack(players,id,idle,done){
+    var tracks=[],seen={};
+    (players||[]).forEach(function(p){
+      if(p.player!=='Animelib'||!p.team||!p.team.name||!p.video||!Array.isArray(p.video.quality)||seen[p.team.name])return;
+      seen[p.team.name]=true;
+      var url='';
+      p.video.quality.forEach(function(q){url=animeCandidate(q)||url});
+      if(!url)return;
+      var subs=/субтитр/i.test(p.translation_type&&p.translation_type.label);
+      tracks.push({url:url,team:p.team.name,rank:subs?2:p.team.name==='Studio Band'?0:1});
+    });
+    tracks.sort(function(a,b){return a.rank-b.rank});
+    function next(){
+      var t=tracks.shift();
+      if(!t)return done(null);
+      idle(function(){
+        animeCheck(t.url,function(ok){
+          idle(function(){
+            if(!ok)return setTimeout(next,450);
+            done({team:t.team,episode:id});
+          });
+        });
+      });
+    }
+    next();
+  }
+  function feed(){var a=Lampa.Storage.get(DISC_KEY,'[]');return Array.isArray(a)?a:[]}
+  function exploreUHD(alive,notify,page,query,waitForIdle){
+    var queue=[],seen={},stored=feed(),added=0,failures=0,dirty=false;
+    var api='http://127.0.0.1:8765/animelib/api/';
+    function flush(){if(dirty){Lampa.Storage.set(DISC_KEY,stored.slice(-600));dirty=false}}
+    function idle(fn){
+      if(!alive())return;
+      var ms=waitForIdle?waitForIdle():0;
+      if(document.hidden||Lampa.Player.opened()||Lampa.Controller.enabled().name!=='content')ms=Math.max(ms,1000);
+      if(ms>0)return setTimeout(function(){idle(fn)},ms);
+      fn();
+    }
+    function get(url,cb){
+      idle(function(){
+        function failed(){idle(function(){failures++;cb(null)})}
+        $.ajax({url:api+url,dataType:'text',timeout:8000}).done(function(text){
+          idle(function(){
+            var j;
+            try{j=JSON.parse(text)}catch(e){return failed()}
+            cb(j&&j.data);
+          });
+        }).fail(failed);
+      });
+    }
+    function enqueue(list){
+      (list||[]).forEach(function(a){
+        if(!a||!/^\d+--[a-z0-9-]+$/.test(a.slug_url)||seen[a.id])return;
+        seen[a.id]=true;
+        if(!stored.some(function(x){return x.slug===a.slug_url}))queue.push(a);
+      });
+    }
+    function step(){
+      if(!alive())return;
+      if(!queue.length||failures>=4){flush();return notify(null,added,failures)}
+      var a=queue.shift();
+      function later(){setTimeout(function(){idle(step)},450)}
+      get('episodes?anime_id='+a.slug_url,function(e){
+        if(!e||!e.length)return later();
+        get('episodes/'+e[0].id,function(ep){
+          verifiedTrack(ep&&ep.players,e[0].id,idle,function(track){
+            if(!track||!alive())return later();
+            var year=(String(a.releaseDateString).match(/\d{4}/)||[''])[0],movie={id:'al-'+a.id,source:'animelib',poster:a.cover&&(a.cover.default||a.cover.thumbnail),popularity:+(a.rating&&a.rating.votes)||0};
+            var film=/фильм/i.test(a.type&&a.type.label);
+            movie[film?'title':'name']=a.rus_name||a.name;
+            movie[film?'original_title':'original_name']=a.name;
+            movie[film?'release_date':'first_air_date']=year?year+'-01-01':'';
+            var row={movie:movie,voice:track.team,team:track.team,episode:track.episode,site:'animelib',label:'AnimeLib',slug:a.slug_url,ua:false};
+            stored.push(row);added++;dirty=true;
+            if(added%5===1)flush();
+            notify(row,added,failures);
+            later();
+          });
+        });
+      });
+    }
+    var requests=query?['anime?q='+encodeURIComponent(query)]:['anime?page='+page];
+    if(!query&&page===1&&!stored.length)requests.unshift('anime?q='+encodeURIComponent('Свадьба светлячков'),'anime?q='+encodeURIComponent('Чёрный клевер 2'));
+    (function collect(){
+      if(!requests.length)return step();
+      get(requests.shift(),function(list){enqueue(list);collect()});
+    })();
+    return flush;
+  }
+
+  var UHD_KEY='cs_lg_uhd_catalog_2';
+  function confirmPlayback(movie,voice,slug,url){
+    var timeout=setTimeout(clear,45000);
+    function clear(){
+      clearTimeout(timeout);
+      document.removeEventListener('timeupdate',check,true);
+      document.removeEventListener('error',check,true);
+    }
+    function check(e){
+      var v=e.target;
+      if(!v||v.tagName!=='VIDEO'||(v.currentSrc||v.src)!==url)return;
+      if(e.type==='error'){clear();return}
+      if(!v.paused&&!v.seeking&&v.currentTime>0&&v.videoWidth===3840&&v.videoHeight===2160){
+        clear();rememberUHD(movie,voice,ANIMELIB,slug,true);
+      }
+    }
+    document.addEventListener('timeupdate',check,true);
+    document.addEventListener('error',check,true);
+  }
+  function seeds(){
+    return [
+      [220542,'Монолог травниці','薬屋のひとりごと','2023-10-22','/k1pKBMvSS6g5PPWDHFyzk6jlzKv.jpg','Studio Band','22061--kusuriya-no-hitorigoto-anime'],
+      [207468,'Кайджю номер 8','怪獣８号','2024-04-13','/9xsmWL9vBQK5jukv26VjQxkj5C9.jpg','Дубляжная','21171--kaijuu-8-gou-anime'],
+      [209867,'Фрірен','葬送のフリーレン','2023-09-29','/nrKaJu5cRzkjc0IptTqjJFCJNAt.jpg','Studio Band','21371--sousou-no-frieren-anime']
+    ].map(function(a){return {movie:{id:a[0],name:a[1],original_name:a[2],first_air_date:a[3],poster_path:a[4]},voice:a[5],slug:a[6],site:'animelib',label:'AnimeLib',ua:false,played:true};});
+  }
+  function catalog(){
+    var data=Lampa.Storage.get(UHD_KEY,'[]');
+    return (Array.isArray(data)?data:[]).concat(seeds()).filter(function(x,i,arr){
+      return x&&x.movie&&arr.findIndex(function(y){return y.movie.id===x.movie.id&&y.site===x.site&&y.voice===x.voice})===i;
+    });
+  }
+  function rememberUHD(m,voice,src,slug,played){
+    if(!m.id||!src||!voice)return;
+    var old=catalog(), match=old.filter(function(x){return x.movie.id===m.id&&x.voice===voice&&x.site===src.name})[0];
+    if(match&&(!played||match.played))return;
+    var movie={};['id','name','title','original_name','original_title','poster_path','poster','first_air_date','release_date','popularity','source'].forEach(function(k){if(m[k])movie[k]=m[k]});
+    var row={movie:movie,voice:voice,site:src.name,label:src.title,ua:!src.russian,played:!!played,slug:src===ANIMELIB?slug:''};
+    try{Lampa.Storage.set(UHD_KEY,[row].concat(old.filter(function(x){return x!==match})).slice(0,80))}catch(ignore){}
+  }
+  function addUHD(){
+    if(!system || system.identifier!=='com.claudespace.lampa2' || !Lampa.InteractionCategory)return;
+    if(!Lampa.Menu||!Lampa.Menu.addButton||$('.cs-lg-uhd').length)return;
+    var categories=['Усе в 4K','Аніме','Фільми','Серіали','Новинки','Популярне','Українська озвучка','Відтворено на LG'];
+    function listing(mode){
+      var local=catalog();
+      var all=local.concat(feed());
+      var rows=all.filter(function(x){return x.played}).concat(all.filter(function(x){return !x.played}));
+      if(mode===1)rows=rows.filter(function(x){return x.site==='animelib'});
+      if(mode===2)rows=rows.filter(function(x){return !x.movie.name});
+      if(mode===3)rows=rows.filter(function(x){return !!x.movie.name});
+      if(mode===4)rows.sort(function(a,b){return String(b.movie.first_air_date||b.movie.release_date||'').localeCompare(a.movie.first_air_date||a.movie.release_date||'')});
+      if(mode===5)rows.sort(function(a,b){return (b.movie.popularity||0)-(a.movie.popularity||0)});
+      if(mode===6)rows=rows.filter(function(x){return x.ua});
+      if(mode===7)rows=rows.filter(function(x){return x.played});
+      var seen={};
+      return rows.filter(function(x){
+        var key=x.slug||((x.movie.name?'tv':'movie')+x.movie.id);
+        if(seen[key])return false;
+        seen[key]=true;
+        return true;
+      });
+    }
+    function open(mode){
+      Lampa.Activity.push({url:'',title:'Ultra HD'+(mode?' · '+categories[mode]:''),component:'cs_uhd',source:'tmdb',page:1,uhdMode:mode});
+    }
+    function UHD(object){
+      Lampa.InteractionCategory.call(this,object);
+      var self=this,mode=object.uhdMode||0,disposed=false,busy=false,dispose=this.destroy;
+      this.destroy=function(){disposed=true;self.stop();dispose.call(self)};
+      this.create=function(){
+        var rows=listing(mode),flush,running=false,visible=0;
+        var run=0,oldStart=self.start,quietUntil=performance.now()+3000;
+        function delayScan(){quietUntil=performance.now()+3000}
+        function idleDelay(){return Math.max(0,Math.ceil(quietUntil-performance.now()))}
+        function listen(){window.addEventListener('keydown',delayScan,true)}
+        listen();
+        self.start=function(){listen();oldStart.call(self);if(!mode&&!running&&visible>0&&rows.length<30)setTimeout(function(){discover()},800)};
+        function deferredCard(data,params){
+          delete data.cardClass;
+          var card=new Lampa.Card(data,params),show=card.visible;
+          // Card.create binds the visible handler. Gate it before binding on Chromium 53.
+          card.visible=function(){};
+          previews[data.uhdIndex]=function(){show.call(card)};
+          return card;
+        }
+        function item(x,i){
+          var m=$.extend({},x.movie,{uhdIndex:i});
+          if(i>=10)m.cardClass=deferredCard;
+          if(m.poster&&m.poster.indexOf('https://cover.cdnlibs.org/uploads/anime/')===0){
+            m.poster=m.poster.replace('https://cover.cdnlibs.org/uploads/anime/',HELPER+'/animelib/uploads/anime/');
+            m.uhdOriginal=m.poster;
+            if(!/_thumb\.jpg$/i.test(m.poster))m.poster=m.poster.replace(/\.jpg$/i,'_thumb.jpg');
+          }
+          return m;
+        }
+        function batch(n){
+          var result=rows.slice(visible,visible+n).map(function(x,i){return item(x,visible+i)});
+          visible+=result.length;
+          return result;
+        }
+        var page=+Lampa.Storage.get('cs_uhd_next_3',1)||1;
+        function alive(){return !disposed&&Lampa.Activity.active().activity===self.activity}
+        function discover(query){
+          if(running||!alive())return;
+          running=true;
+          var id=++run;
+          function current(){return id===run&&alive()}
+          ping(function(up){
+            if(!current())return;
+            if(!up){running=false;return}
+            flush=exploreUHD(current,function(x,n,errors){
+              if(!x){
+                running=false;
+                if(!query&&!errors)Lampa.Storage.set('cs_uhd_next_3',++page);
+                if(!n&&query)Lampa.Noty.show('Нових карток 4K не знайдено');
+                return;
+              }
+              if(rows.some(function(y){return y.slug===x.slug})||!alive())return;
+              rows.push(x);
+              if(visible===rows.length-1){self.append({results:batch(1)},true);self.limit()}
+            },page,query,idleDelay);
+          });
+        }
+        // Keep the next rows available without building twenty cards in a key handler.
+        var fillTimer=null,fillFrame=null,fillTo=0;
+        function afterPaint(){
+          fillFrame=requestAnimationFrame(function(){
+            fillFrame=null;
+            fillTimer=setTimeout(fill,8);
+          });
+        }
+        function fill(){
+          fillTimer=null;
+          if(!alive())return;
+          if(document.hidden||Lampa.Player.opened()||Lampa.Controller.enabled().name!=='content'){
+            fillTimer=setTimeout(fill,350);
+            return;
+          }
+          if(visible<fillTo){
+            self.append({results:batch(Math.min(2,fillTo-visible))},true);
+            fillTimer=setTimeout(afterPaint,visible<fillTo?30:120);
+          }else{
+            // Native scroll also refreshes the visible range as focus moves.
+            self.limit();
+          }
+        }
+        var previews=[],previewTimer=null,position=0;
+        function preview(){
+          previewTimer=null;
+          if(!alive()||document.hidden)return;
+          for(var j=0;j<=14;j++){
+            var i=position+(j%2?-(j+1)/2:j/2);
+            if(showPreview(i))return;
+          }
+          for(var d=8;d<=14;d++)if(showPreview(position+d)||showPreview(position-d))return;
+        }
+        function showPreview(i){
+          if(!previews[i])return false;
+          var load=previews[i];previews[i]=null;load();
+          previewTimer=setTimeout(preview,40);
+          return true;
+        }
+        function schedulePreview(){
+          if(previewTimer===null)previewTimer=setTimeout(preview,50);
+        }
+        this.stop=function(){
+          clearTimeout(previewTimer);previewTimer=null;
+          clearTimeout(fillTimer);fillTimer=null;
+          if(fillFrame!==null)cancelAnimationFrame(fillFrame);
+          fillFrame=null;
+          window.removeEventListener('keydown',delayScan,true);
+          run++;if(flush)flush();running=false;
+        };
+        this.pause=this.stop;
+        this.next=function(){
+          if(!alive()||fillTimer!==null)return;
+          if(visible<rows.length){
+            fillTo=Math.min(visible+20,rows.length);
+            fillTimer=setTimeout(afterPaint,85);
+          }
+          else if(!mode&&!running)discover();
+        };
+        this.cardRender=function(o,element,card){
+          var x=rows[element.uhdIndex],node=$(card.render(true));
+          var index=element.uhdIndex,focus=card.onFocus;
+          if(element.uhdOriginal&&element.uhdOriginal!==element.poster){
+            var originalError=card.img.onerror;
+            card.img.onerror=function(){this.onerror=originalError;this.src=element.uhdOriginal};
+          }
+          // webOS 4 can mark every appended card visible in one scroll event.
+          if(index>=10&&index-position<=14)schedulePreview();
+          card.onFocus=function(){
+            position=index;
+            focus.apply(card,arguments);
+            schedulePreview();
+          };
+          var badge=$('<span style="position:absolute;top:.55em;right:.55em;color:#16191b;border-radius:.25em;font-size:.82em;font-weight:700;padding:.18em .45em"></span>');
+          badge.text(x.played?'4K · LG':'4K · файл').css('background',x.played?'#79e8b9':'#f5d372');
+          node.find('.card__view').append(badge);
+          node.find('.card__age').text(x.voice).css({whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'});
+          card.onEnter=function(){
+            if(busy||disposed)return;
+            var movie=$.extend({},x.movie,{title:x.movie.title||x.movie.name,csUhdPick:{source:x.site,voice:x.voice,team:x.team,title:x.slug}});
+            busy=true;
+            wakeHelper(movie,function(ok){
+              busy=false;
+              if(disposed||Lampa.Activity.active().activity!==self.activity)return;
+              if(!ok)return Lampa.Noty.show('Помічник не відповідає');
+              Lampa.Activity.push({url:'',title:'Кіно UA',component:'cs_anitube',movie:movie,csPick:movie.csUhdPick,page:1});
+            });
+          };
+        };
+        this.onRight=function(){
+          Lampa.Select.show({title:'Фільтр 4K',items:[{title:'Пошук в AnimeLib',n:-1},{title:'Ще тайтли 4K',n:-2}].concat(categories.map(function(n,i){return {title:n,n:i,selected:i===mode}})),
+            onBack:function(){self.start()},onSelect:function(c){
+              if(c.n<0){self.start();if(mode||running)return Lampa.Noty.show(mode?'Відкрийте Усе в 4K':'Перевірка триває');if(c.n===-2)return discover();return Lampa.Input.edit({title:'AnimeLib',value:''},function(q){self.start();if(q)discover(q)})}
+              if(!listing(c.n).length){Lampa.Noty.show('Ще немає перевірених тайтлів');return self.start()}
+              if(c.n===mode)return self.start();
+              open(c.n);
+            }});
+        };
+        setTimeout(function(){
+          if(!disposed)self.build({results:batch(30),total_pages:1});
+          if(!mode&&rows.length<50)setTimeout(function(){discover()},1000);
+        },0);
+        return this.render();
+      };
+    }
+    Lampa.Component.add('cs_uhd',UHD);
+    var pending='cs_uhd_return';
+    function resumeGrid(){
+      var at=+Lampa.Storage.get(pending,0);
+      if(!at||Date.now()-at>60000)return;
+      if(!Lampa.Activity.active()||document.hidden)return setTimeout(resumeGrid,500);
+      Lampa.Storage.set(pending,0);
+      if(Lampa.Activity.active().component!=='cs_uhd')open(0);
+    }
+    if(+Lampa.Storage.get(pending,0))setTimeout(resumeGrid,1600);
+    var order=Lampa.Storage.get('menu_sort','[]');
+    if(Array.isArray(order)&&order.indexOf('4K / Ultra HD')>=0){
+      var replacement=order.indexOf('Ultra HD')<0;
+      Lampa.Storage.set('menu_sort',order.filter(function(n){return replacement||n!=='4K / Ultra HD'}).map(function(n){return n==='4K / Ultra HD'?'Ultra HD':n}));
+    }
+    var button=Lampa.Menu.addButton('<svg viewBox="0 0 36 36" width="100%" height="100%"><rect x="1" y="6" width="34" height="24" rx="4" fill="none" stroke="currentColor" stroke-width="2"/><text x="18" y="24" text-anchor="middle" fill="currentColor" font-size="17" font-weight="bold">4K</text></svg>','Ultra HD',function(){
+      Lampa.Menu.close();
+      ping(function(up){
+        if(up)return open(0);
+        Lampa.Storage.set(pending,Date.now());
+        openOurBrowser();
+        var n=0;
+        (function retry(){setTimeout(function(){ping(function(ok){if(ok||++n>=8)resumeGrid();else retry()})},750)})();
+      });
+    });
+    button.addClass('cs-lg-uhd');
+    var ref=button.parent().children('.menu__item').eq(2);if(ref.length&&ref[0]!==button[0])button.insertAfter(ref);
   }
 
   function component(object) {
@@ -2195,8 +2599,59 @@
     var movie = object.movie || {};
     var name = movie.title || movie.name || '';
     var source = ANITUBE, titles = [], voices = [], titleIndex = 0, voiceIndex = 0, last = null, tmdb = {};
-    var saved = (Lampa.Storage.get(CHOICE_KEY, '{}') || {})[movie.id] || {};
+    var saved = object.csPick || movie.csUhdPick || (Lampa.Storage.get(CHOICE_KEY, '{}') || {})[movie.id] || {};
     var avail = {}, destroyed = false, manualSearch = false, allMode = !!Lampa.Storage.get(ALL_KEY, false);
+
+    var scanOthers, scanTimer, refreshTimer, rowTimer, rowGeneration=0, rowBusy=false, rowScroll, rowVoice;
+    function stopRows(){
+      rowGeneration++;
+      clearTimeout(rowTimer);
+      if(rowScroll)rowScroll.off('scroll.csrows');
+      rowScroll=rowVoice=null;
+    }
+    function scheduleRows(){
+      clearTimeout(rowTimer);
+      if(rowVoice && !destroyed)rowTimer=setTimeout(checkRows,1050);
+    }
+    function checkRows(){
+      if(!rowVoice||destroyed||source!==ANIMELIB||voices[voiceIndex]!==rowVoice)return;
+      if(rowBusy||document.hidden||activeEp||cancelAnime||Date.now()-parLastKey<950||!_this.inActivity()||
+        Lampa.Activity.active().activity!==_this.activity||Lampa.Player.opened())return scheduleRows();
+      var nodes=rowScroll.find('.cs-anitube'),focus=nodes.index(nodes.filter('.focus').first());
+      var gen=rowGeneration, target=-1;
+      function candidate(i){
+        if(i<0||!nodes[i]||!rowVoice.episodes[i]||rowVoice.episodes[i].checkedLG)return;
+        var r=nodes[i].getBoundingClientRect();
+        if(r.bottom>0&&r.top<window.innerHeight&&r.height)target=i;
+      }
+      if(focus<0)focus=0;
+      for(var j=0;j<=6&&target<0;j++){candidate(focus+j);if(target<0&&j)candidate(focus-j);}
+      if(target<0)return;
+      var ep=rowVoice.episodes[target],node=nodes.eq(target);
+      rowBusy=true;
+      resolveLabel(ep,function(label){
+        rowBusy=false;
+        if(destroyed||gen!==rowGeneration||!rowVoice)return;
+        ep.checkedLG=label!=='—'||!!ep.retriedLG;
+        if(!ep.checkedLG)ep.retriedLG=true;
+        ep.lgQuality=label;
+        node.find('.cs-anitube__quality').text(label);
+        if(target===0){
+          rowVoice.quality=label;
+          rowVoice.uhdChecked=true;
+          if(avail.animelib)avail.animelib.quality=label;
+          if(label==='4K')rememberUHD(movie,rowVoice.title,source,titles[titleIndex]&&titles[titleIndex].id);
+          _this.buildFilter();
+        }
+        scheduleRows();
+      });
+    }
+    function startRows(v){
+      rowVoice=v;
+      rowScroll=scroll.render();
+      rowScroll.on('scroll.csrows',scheduleRows);
+      scheduleRows();
+    }
 
     var cancelProbe, pendingPar = [], activeEp, updateVoices, probeDelay;
     // Each hidden player loads a separate JS bundle: only a voice-over's first episode is probed, and
@@ -2225,7 +2680,7 @@
       queuePar(ep);
     };
     function runPar() {
-      if (cancelAnime) return queuePar();
+      if (destroyed) return; if (cancelAnime || rowBusy || Lampa.Player.opened()) return queuePar();
       while (pendingPar.length && parQuality(pendingPar[0])) pendingPar.shift();
       if (destroyed || closeFrame || activeEp || !pendingPar.length) return;
       var ep = activeEp = pendingPar.shift();
@@ -2287,6 +2742,9 @@
       // The head row shows values: the chosen source, season and voice-over big, their names small above;
       // the rest of the filter (another title) is behind "⋯".
       filter.render().addClass('cs-head').find('.filter--filter span').text('⋯');
+      filter.render().on('hover:focus.lgscan hover:enter.lgscan', '.selector', function () {
+        if(scanOthers)scanOthers();
+      });
       files.appendHead(filter.render());
       files.appendFiles(scroll.render());
       this.buildFilter();
@@ -2306,7 +2764,7 @@
       var order = chosen ? [chosen].concat(SOURCES.filter(function (s) { return s !== chosen; })) : SOURCES;
       // Up to four sites at a time. The site shown is still the first in this order that has the title: it
       // waits for those before it. found[i]: undefined — not answered yet, null — no title, else its titles.
-      var shown = false, found = [], next = 0, left = order.length, WORKERS = 4;
+      var expanded=false, shown = false, found = [], next = 0, left = order.length, WORKERS = movie.csUhdPick ? 1 : 3;
       function show() {
         if (shown || destroyed || manualSearch) return;
         for (var k = 0; k < order.length; k++) {
@@ -2324,13 +2782,35 @@
       }
       function worker() {
         if (destroyed || next >= order.length) return;
+        if(Lampa.Player.opened() || (shown && Date.now()-parLastKey<800) || document.hidden){
+          setTimeout(worker,1000);return;
+        }
+        // A catalog entry already names its site. Wait until the viewer visits
+        // the filters before querying other sites. A failed first site never blocks fallback.
+        if (movie.csUhdPick && chosen && shown && next===1 && !expanded) {
+          scanOthers=function(){ clearTimeout(scanTimer); expanded=true; scanOthers=null; worker(); };
+          scanTimer=setTimeout(function(){ if(!destroyed && scanOthers)scanOthers(); },6000);
+          return;
+        }
         var i = next++, src = order[i];
         function settled(state) {
           if (!found[i]) found[i] = null;
           show();
           avail[src.name] = state;
-          if (src === PARLORATE && state.list) queueAllPar(state.list);
-          if (!destroyed) { _this.buildFilter(); refreshMenu(src); }
+          if (i===0 && state.state!=='yes')expanded=true;
+          if (src === PARLORATE && source === PARLORATE && state.list) queueAllPar(state.list);
+          if (!destroyed) {
+            if ($('body').hasClass('selectbox--open')) refreshMenu(src);
+            if (!refreshTimer) refreshTimer=setTimeout(function paintFilter(){
+              refreshTimer=null;
+              if(destroyed)return;
+              if(Date.now()-parLastKey<650 || Lampa.Player.opened()){
+                refreshTimer=setTimeout(paintFilter,800);
+                return;
+              }
+              _this.buildFilter();
+            },350);
+          }
           finished();
           worker();
         }
@@ -2408,6 +2888,8 @@
               tried++;
               if (error) { failed++; lastError = String(error).slice(0, 40); }
               if (!label) return voice(k + 1);
+              if(src===ANIMELIB)list[k].quality=label;
+              if(label==='4K' && !better)rememberUHD(movie,list[k].title,src,first.id);
               done(yes(label));
             });
           });
@@ -2438,6 +2920,11 @@
     // A site's results for the card's names (local first: the sites name titles in Ukrainian), or for
     // the viewer's own query; done(all, sure), sure = those matching the card.
     this.collect = function (src, query, done) {
+      var pick=movie.csUhdPick;
+      if (!query && src===ANIMELIB && pick && pick.source===src.name && /^\d+--[a-z0-9-]+$/.test(pick.title)) {
+        var direct={title:name,id:pick.title,season:1,order:0,exact:true};
+        return done([direct],[direct]);
+      }
       cardNames(movie, function (n) {
         var queries = (query ? [query] : src.queries(n)).filter(function (q, i, all) { return q && all.indexOf(q) === i; });
         var seen = {}, all = [], failed = '', checkedOriginals = false;
@@ -2506,7 +2993,7 @@
       list.forEach(function (t, index) {
         var item = Lampa.Template.get('cs_anitube_folder', {title: t.title, year: t.year || '', info: t.original && t.original !== t.title ? t.original : ''});
         item.on('hover:enter', function () { _this.useTitles(list, index); });
-        item.on('hover:focus', function (ev) { last = ev.target; scroll.update($(ev.target), true); });
+        item.on('hover:focus', function (ev) { last = ev.target; scroll.update($(ev.target), true); if(source===ANIMELIB)scheduleRows(); });
         scroll.append(item);
       });
       this.loading(false);
@@ -2522,7 +3009,7 @@
         voiceIndex = 0;
         var found = false;
         voices.forEach(function (v, n) {
-          if (found || v.title !== saved.voice) return;
+          if (found || (source===ANIMELIB && saved.team ? v.team!==saved.team : v.title!==saved.voice)) return;
           voiceIndex = n;
           found = !saved.season || v.season === saved.season;
         });
@@ -2605,12 +3092,12 @@
       var waiting = [];
       items.forEach(function (item, i) {
         var v = item.animeVoice;
-        if (v && v.uhd && !v.uhdChecked && !animePassed[v.uhd] && !animeRejected[v.uhd]) waiting.push(i);
+        if (v && v.episodes && v.episodes[0] && !v.uhdChecked) waiting.push(i);
       });
       function next() {
         if (generation !== animeMenu || destroyed || !waiting.length) return;
-        if (activeEp || Date.now() - parLastKey < 850) { animeTimer = setTimeout(next, 900); return; }
-        var nodes = $('.selectbox-item'), pos = 0;
+        if (document.hidden || Lampa.Player.opened() || rowBusy || activeEp || Date.now() - parLastKey < 850) { animeTimer = setTimeout(next, 900); return; }
+        var nodes = $('.selectbox-item'), pos = -1;
         if (!nodes.length) return;
         for (var n = 0; n < waiting.length; n++) {
           var node = nodes[waiting[n]];
@@ -2618,6 +3105,7 @@
           var rect = node.getBoundingClientRect();
           if (rect.bottom > 0 && rect.top < window.innerHeight) { pos = n; break; }
         }
+        if(pos<0){animeTimer=setTimeout(next,1200);return;}
         var index = waiting.splice(pos, 1)[0], item = items[index], voice = item.animeVoice;
         var abort;
         cancelAnime = function (resume) {
@@ -2625,17 +3113,23 @@
           if (abort) abort();
           if (resume) { waiting.unshift(index); animeTimer = setTimeout(next, 900); }
         };
-        abort = animeCheck(voice.uhd, function () {
+        var stopped=false;
+        abort=function(){stopped=true;};
+        resolveLabel(voice.episodes[0],function(value){
+          if(stopped)return;
+          voice.quality=value;
           cancelAnime = null;
           voice.uhdChecked = true;
           if (destroyed || generation !== animeMenu) return;
-          if (animePassed[voice.uhd] && avail.animelib) {
+          if (value==='4K' && avail.animelib) {
             avail.animelib.quality = '4K';
             if (source === ANIMELIB && voices[voiceIndex] === voice) {
               scroll.render().find('.cs-anitube__quality').first().text('4K');
               _this.buildFilter();
             }
           }
+          if(value==='4K' && avail.animelib && avail.animelib.first && avail.animelib.first.probedVoices &&
+            avail.animelib.first.probedVoices.indexOf(voice)>=0)rememberUHD(movie,voice.title,ANIMELIB,avail.animelib.first.id);
           item.subtitle = item.animeSubtitle();
           var el = nodes.eq(index);
           if ($.trim(el.find('.selectbox-item__title').text()) === item.title)
@@ -2813,7 +3307,7 @@
     }
     function episodesInfo(done) {
       var s = season();
-      if (!movie.name || !movie.id) return done([]);
+      if (movie.source==='animelib'||!movie.name||!movie.id)return done([]);
       if (tmdb[s]) return done(tmdb[s]);
       var url = Lampa.TMDB.api('tv/' + movie.id + '/season/' + s + '?api_key=' + Lampa.TMDB.key() + '&language=uk');
       new Lampa.Reguest().silent(url, function (json) { tmdb[s] = (json && json.episodes) || []; done(tmdb[s]); },
@@ -2841,26 +3335,36 @@
       if (!movie.name && voice.episodes.length === 1) voice.episodes[0].title = name;
       var still = movie.backdrop_path ? Lampa.TMDB.image('t/p/w300' + movie.backdrop_path) : '';
       episodesInfo(function (info) {
-        if (voices[voiceIndex] !== voice) return;
+        if (destroyed || voices[voiceIndex] !== voice) return;
+        // Prime only nearby preview images on the LG, not the entire season.
+        var thumbs=[];
+        function loadNearby(index){
+          for(var i=Math.max(0,index-4);i<=index+5;i++){
+            var img=thumbs[i];
+            if(img && img.csStill){img.src=img.csStill;img.csStill=null;}
+          }
+        }
         voice.episodes.forEach(function (episode, index) {
           var e = info[episode.number - 1] || {};
           var date = e.air_date ? e.air_date.split('-').reverse().join('.') : '';
           var item = Lampa.Template.get('cs_anitube_item', {
             title: episode.title, name: e.name && !/^(серія|епізод|episode)\s*\d+$/i.test(e.name) ? e.name : '',
-            info: label(voice), time: [e.runtime ? e.runtime + ' хв' : '', date].filter(Boolean).join(' · '), quality: source === PARLORATE ? parQuality(episode) : source === ANIMELIB && index === 0 ? animeLabel(voice) : voice.quality || ''
+            info: label(voice), time: [e.runtime ? e.runtime + ' хв' : '', date].filter(Boolean).join(' · '), quality: source === PARLORATE ? parQuality(episode) : source === ANIMELIB ? (episode.lgQuality || '') : voice.quality || ''
           });
           var img = item.find('img')[0], src = e.still_path ? Lampa.TMDB.image('t/p/w300' + e.still_path) : episode.poster || still;
           if (src) {
             img.onload = function () { item.addClass('cs-anitube--loaded'); };
             img.onerror = function () { if (img.src !== still && still) img.src = still; };
-            img.src = src;
+            thumbs[index]=img;
+            if(index<6)img.src=src;else img.csStill=src;
           }
           try { item.find('.cs-anitube__timeline').append(Lampa.Timeline.render(Lampa.Timeline.view(hash(episode.number)))); } catch (error) {}
           item.on('hover:enter', function () { _this.play(index); });
-          item.on('hover:focus', function (ev) { last = ev.target; scroll.update($(ev.target), true); });
+          item.on('hover:focus', function (ev) { loadNearby(index); last = ev.target; scroll.update($(ev.target), true); if(source===ANIMELIB)scheduleRows(); });
           scroll.append(item);
         });
         _this.loading(false);
+        if(source===ANIMELIB)startRows(voice);
         if (source === PARLORATE) { queuePar(voice.episodes[0]); queueAllPar(voices); }
         if (source !== PARLORATE && voice.quality === undefined) {
           voice.quality = '';
@@ -2875,9 +3379,10 @@
     // Lampa's own player, the voice-over as its playlist; each episode's stream is looked up when it is
     // played (online_mod does the same with url as a function). hls_type 'hlsjs': Lampa loads the stream
     // with hls.js in its page, since MOON's CDN answers only a real browser (the TV's own player gets 403).
-    var closeFrame;
+    var closeFrame, currentPlay=0;
     this.play = function (index) {
       var voice = voices[voiceIndex], src = source;
+      var playRequest=++currentPlay; clearTimeout(rowTimer);
       if (src === PARLORATE) {
         clearTimeout(probeDelay); pendingPar.length = 0;
         if (cancelProbe) { cancelProbe(); cancelProbe = activeEp = null; }
@@ -2915,23 +3420,27 @@
         // Lampa keeps the watch progress under the same key online plugins use, and the rows show it.
         try { cell.timeline = Lampa.Timeline.view(hash(episode.number)); } catch (error) {}
         // An ASHDI episode (UAFlix) goes to the TV's own player: hls.js could not read it.
-        cell.url = function (call) { stream(episode, function (url, error, qualities, native) { cell.url = url; if (qualities) cell.quality = qualities; if (native) cell.hls_type = 'native'; log('next ' + src.name + ' ' + cell.title); call(); }); };
+        cell.url = function (call) { stream(episode, function (url, error, qualities, native) { cell.url = url; if (qualities) cell.quality = qualities; if(src===ANIMELIB)cell.hls_type=native?'native':'hlsjs';else if (native) cell.hls_type = 'native'; log('next ' + src.name + ' ' + cell.title); call(); }); };
         return cell;
       });
       stream(voice.episodes[index], function (url, error, qualities, native) {
+        if(destroyed||voices[voiceIndex]!==voice||playRequest!==currentPlay)return;
         if (!url) return Lampa.Noty.show('Не вдалося отримати відео цієї серії' + (error ? ': ' + error : ''));
         playlist[index].url = url;
-        if (native) playlist[index].hls_type = 'native';
+        if(src===ANIMELIB)playlist[index].hls_type=native?'native':'hlsjs';else if (native) playlist[index].hls_type = 'native';
         if (qualities) playlist[index].quality = qualities;
         log('play ' + src.name + ' ' + playlist[index].title + ' ' + url);
+        if(index===0&&src===ANIMELIB&&qualities&&qualities['4K']===url&&titles[titleIndex]){
+          confirmPlayback(movie,voice.title,titles[titleIndex].id,url);
+        }
         Lampa.Player.play(playlist[index]);
         Lampa.Player.playlist(playlist);
-        Lampa.Player.callback(function () { Lampa.Controller.toggle('content'); });
+        Lampa.Player.callback(function () { Lampa.Controller.toggle('content'); scheduleRows(); });
       });
     };
 
     this.reset = function () {
-      last = null;
+      currentPlay++; stopRows(); last = null;
       scroll.render().find('.empty').remove();
       scroll.clear();
       scroll.reset();
@@ -2963,7 +3472,7 @@
           Lampa.Controller.collectionSet(scroll.render(), files.render());
           Lampa.Controller.collectionFocus(last || false, scroll.render());
         },
-        up: function () { if (Navigator.canmove('up')) Navigator.move('up'); else Lampa.Controller.toggle('head'); },
+        up: function () { if (Navigator.canmove('up')) Navigator.move('up'); else { if(scanOthers)scanOthers(); Lampa.Controller.toggle('head'); } },
         down: function () { Navigator.move('down'); },
         right: function () { if (Navigator.canmove('right')) Navigator.move('right'); else filter.show('Фільтр', 'filter'); },
         left: function () { if (Navigator.canmove('left')) Navigator.move('left'); else Lampa.Controller.toggle('menu'); },
@@ -2975,7 +3484,7 @@
     this.render = function () { return files.render(); };
     this.pause = function () {};
     this.stop = function () {};
-    this.destroy = function () { destroyed = true; stopAnimeMenu(); if (parKeyHook === keyHook) parKeyHook = null; clearTimeout(probeDelay); if (cancelProbe) cancelProbe(); if (closeFrame) closeFrame(); files.destroy(); scroll.destroy(); };
+    this.destroy = function () { destroyed = true; clearTimeout(scanTimer); clearTimeout(refreshTimer); stopRows(); stopAnimeMenu(); if (parKeyHook === keyHook) parKeyHook = null; clearTimeout(probeDelay); if (cancelProbe) cancelProbe(); if (closeFrame) closeFrame(); files.destroy(); scroll.destroy(); };
   }
 
   var BUTTON = '<div class="full-start__button selector view--cs-anitube">' +
@@ -3007,7 +3516,7 @@
     } catch (error) { log('button ' + error); }
   }
   // For checks from the PC in our own browser (the same engine and network rules as Lampa).
-  window.claudespaceAnitubeApi = {voiceKey: voiceKey, sources: SOURCES, matches: matches, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
+  window.claudespaceAnitubeApi = {release:'2026.12.21',voiceKey: voiceKey, sources: SOURCES, matches: matches, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
   function init() {
     try { animelibCheck(); setInterval(animelibCheck, 60000); } catch (e) {}
     // Lampa's settings: "Кіно UA" → sign in to AnimeLib (its login page has a bot check, ALTCHA, so it
@@ -3090,6 +3599,7 @@
       '</style>');
     Lampa.Component.add('cs_anitube', component);
     Lampa.Listener.follow('full', addButton);
+    addUHD();
     log('loaded native-animelib-v1');
     resume();
   }
