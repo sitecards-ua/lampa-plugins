@@ -3217,6 +3217,17 @@
         return shortSite(e.src) + (qq ? ' ' + qq : '');
       }
       function collect(n, done) { gather(n, done); }
+      // Picking a voice starts the site with the best checked quality; a site shown "—" (no LG-compatible file)
+      // only when nothing else has it. Equal quality keeps the list order. "Сайт" still switches by hand.
+      function bestEntry(row) {
+        var best = row.entries[0], top = -9;
+        row.entries.forEach(function (e) {
+          var q = e.src === PARLORATE ? parVoiceQuality(e.voice) : e.src === ANIMELIB && animeLabel(e.voice, true) || avail[e.src.name].quality;
+          var r = q === '—' ? -1 : qualityRank(q);
+          if (r > top) { top = r; best = e; }
+        });
+        return best;
+      }
       sb.off('hover:enter').on('hover:enter', function () {
         pick('Сезон', list.map(function (n) { return {title: 'Сезон ' + n, selected: n === S, season: n}; }), function (a) {
           collect(a.season, function (entries) {
@@ -3245,8 +3256,7 @@
             function subtitle() { return row.entries.map(where).join(' · '); }
             return {title: row.title + (row.entries.every(ruVoice) ? ' (рос.)' : ''), subtitle: subtitle(), animeVoice: anime && anime.voice, animeSubtitle: subtitle, selected: !!now && key(now.title) === row.key, row: row};
           }), function (a) {
-            var row = a.row;
-            useEntry(row.entries[0]);
+            useEntry(bestEntry(a.row));
           });
         });
       });
