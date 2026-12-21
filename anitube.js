@@ -2191,6 +2191,30 @@
       bridge.call('luna://com.webos.applicationManager/launch', JSON.stringify({id: 'com.claudespace.tvbrowser', params: {returnTo: lampaAppId()}}));
     } catch (error) { log('open our browser failed: ' + error); }
   }
+  // Lampa 2 (1.1.24+) carries the helper inside itself: it is started in the background, nothing on the
+  // screen changes. done(false) — an older Lampa 2 or lampa.tv, where only our browser can start it.
+  function wakeInside(done) {
+    if (lampaAppId() !== 'com.claudespace.lampa2') return done(false);
+    var finished = false, until = Date.now() + 12000;
+    function end(ok) { if (!finished) { finished = true; done(ok); } }
+    try {
+      var bridge = window.claudespaceInsideBridge = new PalmServiceBridge();
+      bridge.onservicecallback = function (reply) {
+        var r = {};
+        try { r = JSON.parse(reply); } catch (e) {}
+        if (r.returnValue === false) { log('helper inside: ' + String(reply).slice(0, 160)); end(false); }
+      };
+      bridge.call('luna://com.claudespace.lampa2.helper/start', '{}');
+    } catch (error) { return end(false); }
+    (function wait() {
+      ping(function (ok) {
+        if (finished) return;
+        if (ok) return end(true);
+        if (Date.now() > until) return end(false);
+        setTimeout(wait, 250);
+      });
+    }());
+  }
   // AnimeLib's own player needs a signed-in account: the sign-in is held by our helper; a copy is kept
   // here (the helper's file may not outlive a reboot) and handed back when the helper has none.
   var animelibSigned = null, ANIMELIB_AUTH = 'cs_animelib_auth';
@@ -2244,6 +2268,13 @@
   function wakeHelper(movie, done) {
     ping(function (up) {
       if (up) return done(true);
+      wakeInside(function (inside) {
+        if (inside) { animelibCheck(); return done(true); }
+        wakeBrowser(movie, done);
+      });
+    });
+  }
+  function wakeBrowser(movie, done) {
       Lampa.Storage.set(RESUME_KEY, {movie: movie, at: Date.now()});
       openOurBrowser();
       var tries = 0;
@@ -2255,7 +2286,6 @@
           });
         }, 1000);
       }());
-    });
   }
   function resume() {
     var saved = Lampa.Storage.get(RESUME_KEY, '{}') || {};
@@ -2268,6 +2298,48 @@
     log('resume ' + (movie.title || movie.name));
     Lampa.Activity.push({url: '', component: 'full', id: movie.id, method: movie.name ? 'tv' : 'movie', card: movie, source: movie.source || 'tmdb'});
     setTimeout(function () { Lampa.Activity.push({url: '', title: 'Кіно UA', component: 'cs_anitube', movie: movie, page: 1}); }, 1500);
+  }
+
+  // While a card's sites are being searched: a calm landscape instead of an empty screen with a spinner.
+  // Morning, day, evening or night by the TV's clock. Only transform and opacity move (the TV's own
+  // compositor does that), nothing takes the remote: Back works as usual.
+  var SKIES = {
+    morning: {sky: '#6f8fc4,#e9b7a6 58%,#ffe3b8', sun: '#fff3cf', glow: '255,226,170', hills: ['#a99bb8', '#75799f', '#474f78', '#262d4c'], mist: '255,240,225'},
+    day: {sky: '#3f86c9,#9ccbea 60%,#e4f3f7', sun: '#fffbe6', glow: '255,250,215', hills: ['#8fb4cf', '#5b8fa3', '#356a6c', '#1b4343'], mist: '255,255,255'},
+    evening: {sky: '#22254f,#8a4a78 48%,#ee8b5e 72%,#ffd08a', sun: '#ffe2a6', glow: '255,186,110', hills: ['#8d5a7f', '#5c4171', '#35305a', '#171a38'], mist: '255,205,170'},
+    night: {sky: '#070d22,#13244a 60%,#2c4a73', sun: '#eef3ff', glow: '180,205,255', hills: ['#27416a', '#1a2f53', '#10203d', '#081226'], mist: '170,200,240'}
+  };
+  function sceneryName(hour) { return hour >= 5 && hour < 10 ? 'morning' : hour >= 10 && hour < 17 ? 'day' : hour >= 17 && hour < 22 ? 'evening' : 'night'; }
+  function scenery(title, when) {
+    var name = when || sceneryName(new Date().getHours()), c = SKIES[name], i, stars = '', trees = '';
+    function hill(cls, d, fill) {
+      return '<svg class="cs-sc__hill ' + cls + '" viewBox="0 0 1920 520" preserveAspectRatio="none"><path d="' + d + '" fill="' + fill + '"/></svg>';
+    }
+    if (name === 'night') for (i = 0; i < 46; i++) stars += '<i' + (i % 3 ? '' : ' class="cs-sc__tw"') + ' style="left:' + (i * 61.8 % 100).toFixed(1) + '%;top:' + (i * 37.3 % 52).toFixed(1) + '%;width:' + (i % 5 ? 2 : 4) + 'px;height:' + (i % 5 ? 2 : 4) + 'px;animation-delay:-' + (i % 7) + 's"></i>';
+    // Firs along both edges: the middle stays open for the title.
+    for (i = 0; i < 26; i++) {
+      var right = i % 2, k = (i >> 1) / 13, x = right ? 1920 - k * 620 : k * 620, h = 235 * (1 - k * 0.72) * (0.72 + (i * 0.37 % 0.5)), w = h * 0.36, base = 330 - (1 - k) * 60 + 190;
+      // Four tiers, down the left side and back up the right one.
+      var top = base - 90 - h, left = '', p = 'M' + x.toFixed(0) + ' ' + top.toFixed(0), t, y;
+      for (t = 1; t <= 4; t++) {
+        y = top + h * t / 4;
+        p += 'L' + (x + w * (t + 1) / 10).toFixed(0) + ' ' + y.toFixed(0) + 'L' + (x + w * (t + 1) / 22).toFixed(0) + ' ' + y.toFixed(0);
+        left = 'L' + (x - w * (t + 1) / 22).toFixed(0) + ' ' + y.toFixed(0) + 'L' + (x - w * (t + 1) / 10).toFixed(0) + ' ' + y.toFixed(0) + left;
+      }
+      p += 'V520H' + (x - w * 5 / 22).toFixed(0) + left;
+      trees += p + 'z';
+    }
+    var node = $('<div class="cs-sc" style="background:linear-gradient(' + c.sky + ')">' + stars +
+      '<div class="cs-sc__sun" style="background:radial-gradient(circle,rgba(' + c.glow + ',.75) 0,rgba(' + c.glow + ',.22) 32%,rgba(' + c.glow + ',0) 68%)"><b style="background:' + c.sun + '"></b></div>' +
+      hill('cs-sc__h1', 'M0 235L55 190 95 205 165 140 205 172 250 158 330 214 385 150 415 162 478 72 520 118 548 108 610 176 655 158 720 206 800 262 880 300 960 306 1040 292 1120 240 1175 196 1215 208 1290 122 1322 140 1378 52 1430 116 1462 104 1530 178 1575 160 1640 212 1705 150 1745 168 1810 112 1860 158 1920 140V520H0z', c.hills[0]) +
+      hill('cs-sc__h2', 'M0 230C140 190 250 200 380 262S640 372 860 366 1160 372 1330 300 1560 214 1700 218 1860 232 1920 214V520H0z', c.hills[1]) +
+      '<div class="cs-sc__mist cs-sc__m1" style="background:radial-gradient(ellipse at 50% 50%,rgba(' + c.mist + ',.5),rgba(' + c.mist + ',.2) 38%,rgba(' + c.mist + ',0) 70%)"></div>' +
+      hill('cs-sc__h3', 'M0 330C240 250 420 330 640 345S1040 270 1290 335 1690 360 1920 280V520H0z', c.hills[2]) +
+      '<div class="cs-sc__mist cs-sc__m2" style="background:radial-gradient(ellipse at 50% 50%,rgba(' + c.mist + ',.34),rgba(' + c.mist + ',.13) 40%,rgba(' + c.mist + ',0) 70%)"></div>' +
+      hill('cs-sc__h4', 'M0 400C300 350 520 450 960 455S1650 350 1920 395V520H0z' + trees, c.hills[3]) +
+      '<div class="cs-sc__text"><div class="cs-sc__name"></div><div class="cs-sc__line">Шукаю озвучки</div><div class="cs-sc__bar"><b></b></div></div></div>');
+    node.find('.cs-sc__name').text(title || '');
+    return node;
   }
 
   // The older feed only checked what the site advertised. Never import it as verified.
@@ -2610,10 +2682,13 @@
       Lampa.Menu.close();
       ping(function(up){
         if(up)return open(0);
-        Lampa.Storage.set(pending,Date.now());
-        openOurBrowser();
-        var n=0;
-        (function retry(){setTimeout(function(){ping(function(ok){if(ok||++n>=8)resumeGrid();else retry()})},750)})();
+        wakeInside(function(inside){
+          if(inside){animelibCheck();return open(0)}
+          Lampa.Storage.set(pending,Date.now());
+          openOurBrowser();
+          var n=0;
+          (function retry(){setTimeout(function(){ping(function(ok){if(ok||++n>=8)resumeGrid();else retry()})},750)})();
+        });
       });
     });
     button.addClass('cs-lg-uhd');
@@ -2751,8 +2826,27 @@
       Lampa.Storage.set(CHOICE_KEY, all);
     }
 
+    // The landscape covers the screen until the list (or a message) is ready; a quick answer goes without it.
+    var scene = null, sceneTimer = 0;
+    function showScene() {
+      sceneTimer = setTimeout(function () {
+        if (destroyed || Lampa.Activity.active().activity !== _this.activity) return;
+        scene = scenery(movie.title || movie.name || '');
+        $('body').append(scene);
+        setTimeout(function () { if (scene) scene.addClass('cs-sc--on'); }, 30);
+      }, 150);
+    }
+    function hideScene() {
+      clearTimeout(sceneTimer);
+      if (!scene) return;
+      var old = scene; scene = null;
+      old.removeClass('cs-sc--on');
+      setTimeout(function () { old.remove(); }, 500);
+    }
+
     this.create = function () {
       this.activity.loader(true);
+      showScene();
       filter.onBack = function () { _this.start(); };
       filter.onSearch = function (value) { _this.look(source, value); };
       filter.onSelect = function (type, a, b) {
@@ -3552,6 +3646,7 @@
       if (status) this.activity.loader(true);
       else {
         this.activity.loader(false);
+        hideScene();
         if (Lampa.Activity.active().activity === this.activity && this.inActivity()) this.activity.toggle();      }
     };
     this.inActivity = function () {
@@ -3578,8 +3673,8 @@
     this.back = function () { Lampa.Activity.backward(); };
     this.render = function () { return files.render(); };
     this.pause = function () {};
-    this.stop = function () {};
-    this.destroy = function () { destroyed = true; if(stopMeter)stopMeter(); clearTimeout(scanTimer); clearTimeout(refreshTimer); stopRows(); stopAnimeMenu(); if (parKeyHook === keyHook) parKeyHook = null; clearTimeout(probeDelay); if (cancelProbe) cancelProbe(); if (closeFrame) closeFrame(); files.destroy(); scroll.destroy(); };
+    this.stop = function () { hideScene(); };
+    this.destroy = function () { destroyed = true; hideScene(); if(stopMeter)stopMeter(); clearTimeout(scanTimer); clearTimeout(refreshTimer); stopRows(); stopAnimeMenu(); if (parKeyHook === keyHook) parKeyHook = null; clearTimeout(probeDelay); if (cancelProbe) cancelProbe(); if (closeFrame) closeFrame(); files.destroy(); scroll.destroy(); };
   }
 
   var BUTTON = '<div class="full-start__button selector view--cs-anitube">' +
@@ -3611,7 +3706,7 @@
     } catch (error) { log('button ' + error); }
   }
   // For checks from the PC in our own browser (the same engine and network rules as Lampa).
-  window.claudespaceAnitubeApi = {release:'2026.12.21',localQuality:4,voiceKey: voiceKey, sources: SOURCES, matches: matches, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
+  window.claudespaceAnitubeApi = {release:'2026.12.22',scenery: scenery,localQuality:4,voiceKey: voiceKey, sources: SOURCES, matches: matches, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
   function init() {
     try { animelibCheck(); setInterval(animelibCheck, 60000); } catch (e) {}
     // Lampa's settings: "Кіно UA" → sign in to AnimeLib (its login page has a bot check, ALTCHA, so it
@@ -3662,6 +3757,20 @@
       '<div class="cs-anitube__body"><div class="cs-anitube__head"><div class="cs-anitube__title">{title}</div>' +
       '<div class="cs-anitube__time">{year}</div></div><div class="cs-anitube__name">{info}</div></div></div>');
     $('head').append('<style>' +
+      '.cs-sc{position:fixed;left:0;top:0;right:0;bottom:0;z-index:40;overflow:hidden;pointer-events:none;opacity:0;transition:opacity .45s;color:#fff}.cs-sc--on{opacity:1}' +
+      '.cs-sc>i{position:absolute;border-radius:50%;background:#fff;opacity:.75}.cs-sc>.cs-sc__tw{animation:csScTw 3.5s ease-in-out infinite alternate}' +
+      '.cs-sc__sun{position:absolute;left:50%;top:9%;width:90vh;height:90vh;margin-left:-45vh;will-change:transform;animation:csScSun 26s ease-out both}' +
+      '.cs-sc__sun b{position:absolute;left:42.5%;top:42.5%;width:15%;height:15%;border-radius:50%}' +
+      '.cs-sc__hill{position:absolute;left:-4%;bottom:0;width:108%;will-change:transform;animation:csScPan 24s ease-in-out infinite alternate}' +
+      '.cs-sc__h1{height:60%}.cs-sc__h2{height:50%;animation-duration:20s;animation-direction:alternate-reverse}.cs-sc__h3{height:42%;animation-duration:17s}.cs-sc__h4{height:46%;animation-duration:14s;animation-direction:alternate-reverse}' +
+      '.cs-sc__mist{position:absolute;left:-30%;width:160%;will-change:transform;animation:csScMist 30s linear infinite alternate}' +
+      '.cs-sc__m1{bottom:22%;height:26%}.cs-sc__m2{bottom:12%;height:22%;animation-duration:22s;animation-direction:alternate-reverse}' +
+      '.cs-sc__text{position:absolute;left:12%;right:12%;bottom:9%;text-align:center;text-shadow:0 .1em .6em rgba(0,0,0,.45)}' +
+      '.cs-sc__name{font-size:2.6em;font-weight:600;line-height:1.2}.cs-sc__line{font-size:1.35em;margin-top:.45em;opacity:.85}' +
+      '.cs-sc__bar{position:relative;width:12em;height:.2em;margin:1.3em auto 0;border-radius:.2em;background:rgba(255,255,255,.25);overflow:hidden}' +
+      '.cs-sc__bar b{position:absolute;left:0;top:0;width:35%;height:100%;border-radius:.2em;background:#fff;animation:csScBar 1.7s ease-in-out infinite alternate}' +
+      '@keyframes csScTw{from{opacity:.25}to{opacity:1}}@keyframes csScSun{from{transform:translateY(9vh)}to{transform:none}}@keyframes csScPan{from{transform:translateX(-1.6%)}to{transform:translateX(1.6%)}}' +
+      '@keyframes csScMist{from{transform:translateX(-12%)}to{transform:translateX(12%)}}@keyframes csScBar{from{transform:none}to{transform:translateX(186%)}}' +
       // webOS runs Lampa without the scroll mask: a long menu's half-scrolled top row sat glued to its title.
       // A gap and a line under the title, and the list clipped below it.
       '.selectbox__head{padding-bottom:.9em;border-bottom:1px solid rgba(255,255,255,.12)}.selectbox__body{overflow:hidden}' +
