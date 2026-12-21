@@ -81,7 +81,7 @@
         t.selected = true;
         if (typeof t.onSelect === 'function') t.onSelect(t);
         log(source, 'увімкнено доріжку', idx + 1, 'з', tracks.length);
-        if (source === 'html5') keep(idx);
+        keep(tracks, idx);
       } catch (e) {
         log('помилка перемикання', e && e.message);
       }
@@ -90,24 +90,31 @@
 
   // webOS: системний плеєр, стартуючи (довге передзавантаження торента), може повернути першу доріжку —
   // позначка в меню лишається, а звучить інша (19.12, «Доктор Стрендж» 4K: стояла ukr, грала rus).
-  // ~30 с після вибору перевіряємо, і якщо доріжку скинуто — вмикаємо знову з мікроперемоткою, щоб
-  // плеєр її застосував. Якщо людина сама переключила доріжку в меню Lampa — не втручаємося.
+  // Після старту відео ~30 с перевіряємо (раз на секунду, лише читання позначок) і, якщо доріжку скинуто,
+  // вмикаємо знову так само, як меню Lampa (track.enabled = true → selectTrack системного плеєра), з
+  // мікроперемоткою. Перемкнув людина доріжку сама (у списку Lampa «вибрано» стоїть на іншій) — більше не
+  // втручаємося.
   var keepTimer = null;
-  function keep(idx) {
+  function keep(list, idx) {
     clearInterval(keepTimer);
-    // 30 с рахуються від справжнього старту відео (торент 4K може вантажитись хвилинами), усього не довше 10 хв.
-    var checks = 0, fixes = 0, until = Date.now() + 600000;
+    var mine = list[idx], checks = 0, fixes = 0, until = Date.now() + 600000;
+    var real = typeof mine.index === 'number' && mine.index >= 0 ? mine.index : idx;   // номер у самому відео
+    function userPicked() {
+      if (mine.selected === false) return true;
+      for (var i = 0; i < list.length; i++) if (list[i] !== mine && list[i].selected === true) return true;
+      return false;
+    }
     keepTimer = setInterval(function () {
       var v = document.querySelector('video'), a = v && v.audioTracks;
-      if (!a || !a[idx] || fixes >= 3 || Date.now() > until) { clearInterval(keepTimer); return; }
-      if (a[idx].selected === false) { clearInterval(keepTimer); return; } // переключили в меню самі
-      if (v.paused && v.currentTime === 0) return;                         // ще не стартувало
+      if (!v || fixes >= 3 || Date.now() > until || userPicked()) { clearInterval(keepTimer); return; }
+      if (v.paused && v.currentTime === 0) return;                                  // ще не стартувало
       if (++checks > 30) { clearInterval(keepTimer); return; }
-      if (a[idx].enabled) return;
+      if (!a || !a[real] || a[real].enabled) return;
       fixes++;
-      for (var j = 0; j < a.length; j++) { try { a[j].enabled = j === idx; } catch (e) {} }
+      try { mine.enabled = true; } catch (e) {}
+      for (var j = 0; j < a.length; j++) { try { a[j].enabled = j === real; } catch (e) {} }
       try { v.currentTime = Math.max(0, v.currentTime - 0.3); } catch (e) {}
-      log('плеєр скинув доріжку — вмикаю знову', idx + 1);
+      log('плеєр скинув доріжку — вмикаю знову', real + 1);
     }, 1000);
   }
 
