@@ -122,8 +122,11 @@
           Object.keys(json.links).forEach(function (q) {
             var src = json.links[q][0] && kodikDecode(json.links[q][0].src);
             if (!src) return;
-            qualities[qualityName(+q)] = kodikUrl(src);
-            if (+q > best) best = +q;
+            // Kodik sometimes advertises 720 and 480 for the same 480.mp4.
+            var file = /\/(360|480|720|1080)\.mp4(?=[:/?#]|$)/i.exec(src.split('?')[0]);
+            var height = file ? +file[1] : +q;
+            qualities[qualityName(height)] = kodikUrl(src);
+            if (height > best) best = height;
           });
           var url = best && qualities[qualityName(best)];
           done(url ? null : 'Kodik не дав відео', url, qualities);
@@ -1027,6 +1030,7 @@
   }
 
   // Inspect one small range, or two when the MP4 index follows the media data.
+  var fastOffsets = {};
   function animeUhdProbe(url, done, hd) {
     var finished = false, active, deadline = Date.now() + 3500;
     function finish(ok) { if (!finished) { finished = true; done(ok); } }
@@ -1052,7 +1056,11 @@
         while (i + 8 <= a.length) {
           var size = d.getUint32(i), tag = s.substr(i + 4, 4);
           if (size < 8) break;
-          if (tag === 'mdat' && start === 0) return range(i + size);
+          if (tag === 'mdat' && start === 0) {
+            if (!hd && i===40 && s.substr(36,4)==='free' && x.getResponseHeader &&
+                x.getResponseHeader('X-Fast-MP4')==='1') fastOffsets[url]=i+size;
+            return range(i + size);
+          }
           if (tag === 'moov') {
             var j = s.indexOf('stsd', i + 8), k = s.indexOf('avcC', j + 48);
             if (j < 0 || s.substr(j + 16,4) !== 'avc1' || k < j + 48 || k + 12 > a.length ||
@@ -1077,7 +1085,7 @@
 
   var hdCache={},labelCache={};
   function animeHD(url,done){
-    if(hdCache[url]&&Date.now()-hdCache[url].time<600000)return done(hdCache[url].ok);
+    if(hdCache[url]&&Date.now()-hdCache[url].time<(hdCache[url].ok?600000:30000))return done(hdCache[url].ok);
     animeUhdProbe(url,function(ok){
       if(Object.keys(hdCache).length>180)hdCache={};
       hdCache[url]={ok:ok,time:Date.now()};done(ok);
@@ -1089,6 +1097,7 @@
     ANIMELIB.stream(ep,function(err,url,q){
       var label=err?'—':Object.keys(q||{}).sort(function(a,b){return qualityRank(b)-qualityRank(a)})[0]||'—';
       if(Object.keys(labelCache).length>250)labelCache={};
+      if(labelCache[k] && labelCache[k].actual && Date.now()-labelCache[k].time<300000)return done(labelCache[k].label);
       if(!err)labelCache[k]={label:label,time:Date.now()};
       done(label);
     },true);
@@ -1114,17 +1123,24 @@
   }
   function animeLabel(voice, pending) {
     if (!voice) return '';
+    var first=voice.episodes&&voice.episodes[0];
+    var cached=first&&labelCache[first.id+'|'+first.team];
+    if(cached&&cached.actual&&Date.now()-cached.time<300000)return cached.label;
     var url = voice.uhd;
     if (!url || animeRejected[url]) return voice.quality;
     if (animePassed[url]) return '4K';
     return pending && !voice.uhdChecked ? '…' : voice.quality;
   }
+  var cancelStart;
   function animeStartGuard(uhd, hd, qualities) {
-    var timer = setTimeout(clear, 30000);
+    if(cancelStart)cancelStart();
+    var raw=uhd.split('&fast=')[0], timer = setTimeout(clear, 65000);
+    cancelStart=clear;
     function clear() {
       clearTimeout(timer);
       document.removeEventListener('error', check, true);
       document.removeEventListener('playing', check, true);
+      if(cancelStart===clear)cancelStart=null;
     }
     function check(event) {
       var v = event.target;
@@ -1133,8 +1149,18 @@
       if (event.type !== 'error') return;
       var item = Lampa.Player.playdata();
       if (!item || item.url !== uhd) return;
+      if(!hd && raw===uhd)return;
       event.stopImmediatePropagation();
-      animeRejected[uhd] = true;
+      if(raw!==uhd){
+        delete fastOffsets[raw];
+        qualities['4K']=raw;
+        item.url=raw;
+        animeStartGuard(raw,hd,qualities);
+        v.src=raw;v.play();
+        return;
+      }
+      animeRejected[raw] = true;
+      setTimeout(function(){delete animeRejected[raw];},60000);
       delete qualities['4K'];
       item.url = hd;
       item.quality = qualities;
@@ -1214,6 +1240,8 @@
         });
         list.sort(function(a,b){return b.h-a.h;});
         function finish(high, hd) {
+          if(high && !preview && typeof fastOffsets!=='undefined' && fastOffsets[high])
+            high+='&fast='+fastOffsets[high];
           if (!high && !hd) return fallback();
           if(high && !hd && !preview && kodik){
             var sent=false;
@@ -1226,7 +1254,7 @@
                 if(!first)first=q[k];
                 menu[(k==='720p'?'HD ':'SD ')+k]=q[k];
               });
-              if(first)animeStartGuard(high,first,menu);
+              animeStartGuard(high,first,menu);
               done(null,high,menu,true);
             }
             menu['4K']=high;
@@ -1240,6 +1268,7 @@
               if (!preview) animeStartGuard(high, hd.url, menu);
             }
           } else menu[qualityName(hd.h)] = hd.url;
+          if(high&&!hd&&!preview)animeStartGuard(high,'',menu);
           done(null, high || hd.url, menu, true);
         }
         function lower(high) {
@@ -1746,12 +1775,15 @@
       request(ANIMEUA.site + '/index.php?do=search&subaction=search&story=' + encodeURIComponent(query), function (error, text) {
         if (error) return done(error);
         var out = [], seen = {};
-        [].forEach.call(html(text).querySelectorAll('a.poster[href]'), function (a) {
-          var href = a.getAttribute('href'), h = a.querySelector('.poster__title');
+        [].forEach.call(html(text).querySelectorAll('a.poster[href],div.poster a.info[href]'), function (a) {
+          var href = a.getAttribute('href'), h = a.querySelector('.poster__title') || a;
+          var category=a.querySelector('.info-original');
+          if(category && /^(Рецензії|Новини|Статті|Огляди)$/i.test(category.textContent.trim()))return;
+          if (/^\/\d+-/.test(href)) href=ANIMEUA.site+href;
           var slug = /^https:\/\/animeua\.club\/\d+-([a-z0-9-]+)\.html$/.exec(href || '');
           if (!slug || !h || seen[href]) return;
           seen[href] = true;
-          var title = (h.textContent || '').trim(), n = /\s(\d{1,2})$/.exec(title);
+          var title = ((a.parentNode && a.parentNode.classList && a.parentNode.classList.contains('poster') && a.parentNode.getAttribute('title')) || h.textContent || '').trim(), n = /\s(\d{1,2})$/.exec(title);
           out.push({title: title, alt: [slug[1].replace(/-/g, ' ')], year: 0, season: n ? +n[1] : 1, id: href});
         });
         done(null, out);
@@ -1759,7 +1791,7 @@
     },
     voices: function (item, done) {
       request(item.id, function (error, page) {
-        var player = !error && /<iframe[^>]+data-src="(https?:\/\/ashdi\.vip\/[^"]+)"/.exec(page);
+        var player = !error && /<iframe[^>]+\b(?:data-)?src=["'](https?:\/\/ashdi\.vip\/[^"']+)["']/.exec(page);
         if (error || !player) return done(error || 'на сторінці немає плеєра ASHDI');
         ashdiPlaylist(player[1], function (error, list) {
           if (error) return done(error);
@@ -3389,7 +3421,56 @@
     // Lampa's own player, the voice-over as its playlist; each episode's stream is looked up when it is
     // played (online_mod does the same with url as a function). hls_type 'hlsjs': Lampa loads the stream
     // with hls.js in its page, since MOON's CDN answers only a real browser (the TV's own player gets 403).
-    var closeFrame, currentPlay=0;
+    var closeFrame, currentPlay=0, stopMeter;
+    // Only a decoded frame can confirm the size of the current stream. A site's
+    // menu can point two different quality labels at the same rendition.
+    function meter(playlist,voice,src,requestId){
+      if(!document.addEventListener)return;
+      if(stopMeter)stopMeter();
+      var events=['loadstart','loadedmetadata','playing','resize'], timer, previous='', lastIndex=-1, confirmed={};
+      function watch(e){
+        var video=e.target;
+        if(!video||video.tagName!=='VIDEO'||destroyed||currentPlay!==requestId)return;
+        var work=Lampa.Player.playdata(),i=playlist.indexOf(work);
+        if(!work)return;
+        if(i<0)for(var j=0;j<playlist.length;j++){
+          if(typeof playlist[j].url==='string'&&playlist[j].url===work.url){i=j;break;}
+        }
+        if(i<0)return;
+        var h=video.videoHeight,w=video.videoWidth;
+        var label=e.type==='loadstart'||!h?'…':(w===3840&&h===2160?'4K':h+'p');
+        var panelLabel=label;
+        function paint(){
+          if(currentPlay!==requestId||destroyed||Lampa.Player.playdata()!==work)return;
+          $('.player-panel__quality').not('#cs-parlorate *').each(function(){
+            if(this.textContent!==panelLabel)this.textContent=panelLabel;
+          });
+        }
+        paint();clearTimeout(timer);timer=setTimeout(paint,250);
+        if(e.type==='loadedmetadata'||label==='…'||(previous===label&&lastIndex===i))return;
+        previous=label;lastIndex=i;
+        var ep=voice.episodes[i];
+        if(!ep||voices[voiceIndex]!==voice)return;
+        if(src===ANIMELIB){
+          if(confirmed[i]==='4K'&&work.quality&&work.quality['4K'])label='4K';
+          confirmed[i]=label;
+          ep.lgQuality=label;ep.checkedLG=true;
+          labelCache[ep.id+'|'+ep.team]={actual:true,time:Date.now(),label:label};
+          if(i===0){
+            voice.quality=label;voice.uhdChecked=true;
+            if(avail.animelib)avail.animelib.quality=label;
+          }
+        }
+        scroll.render().find('.cs-anitube__quality').eq(i).text(label);
+      }
+      events.forEach(function(k){document.addEventListener(k,watch,true);});
+      stopMeter=function(){
+        clearTimeout(timer);
+        events.forEach(function(k){document.removeEventListener(k,watch,true);});
+        if(src===ANIMELIB&&cancelStart)cancelStart();
+        stopMeter=null;
+      };
+    }
     this.play = function (index) {
       var voice = voices[voiceIndex], src = source;
       var playRequest=++currentPlay; clearTimeout(rowTimer);
@@ -3443,9 +3524,13 @@
         if(index===0&&src===ANIMELIB&&qualities&&qualities['4K']===url&&titles[titleIndex]){
           confirmPlayback(movie,voice.title,titles[titleIndex].id,url);
         }
+        meter(playlist,voice,src,playRequest);
         Lampa.Player.play(playlist[index]);
         Lampa.Player.playlist(playlist);
-        Lampa.Player.callback(function () { Lampa.Controller.toggle('content'); scheduleRows(); });
+        Lampa.Player.callback(function () {
+          if(stopMeter)stopMeter();
+          Lampa.Controller.toggle('content'); scheduleRows();
+        });
       });
     };
 
@@ -3494,7 +3579,7 @@
     this.render = function () { return files.render(); };
     this.pause = function () {};
     this.stop = function () {};
-    this.destroy = function () { destroyed = true; clearTimeout(scanTimer); clearTimeout(refreshTimer); stopRows(); stopAnimeMenu(); if (parKeyHook === keyHook) parKeyHook = null; clearTimeout(probeDelay); if (cancelProbe) cancelProbe(); if (closeFrame) closeFrame(); files.destroy(); scroll.destroy(); };
+    this.destroy = function () { destroyed = true; if(stopMeter)stopMeter(); clearTimeout(scanTimer); clearTimeout(refreshTimer); stopRows(); stopAnimeMenu(); if (parKeyHook === keyHook) parKeyHook = null; clearTimeout(probeDelay); if (cancelProbe) cancelProbe(); if (closeFrame) closeFrame(); files.destroy(); scroll.destroy(); };
   }
 
   var BUTTON = '<div class="full-start__button selector view--cs-anitube">' +
@@ -3526,7 +3611,7 @@
     } catch (error) { log('button ' + error); }
   }
   // For checks from the PC in our own browser (the same engine and network rules as Lampa).
-  window.claudespaceAnitubeApi = {release:'2026.12.21',voiceKey: voiceKey, sources: SOURCES, matches: matches, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
+  window.claudespaceAnitubeApi = {release:'2026.12.21',localQuality:4,voiceKey: voiceKey, sources: SOURCES, matches: matches, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
   function init() {
     try { animelibCheck(); setInterval(animelibCheck, 60000); } catch (e) {}
     // Lampa's settings: "Кіно UA" → sign in to AnimeLib (its login page has a bot check, ALTCHA, so it

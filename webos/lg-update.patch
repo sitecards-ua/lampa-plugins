@@ -1,5 +1,5 @@
 diff --git a/browser-helper/helper.js b/browser-helper/helper.js
-index 6226a91..dc412b7 100644
+index 6226a91..60658ab 100644
 --- a/browser-helper/helper.js
 +++ b/browser-helper/helper.js
 @@ -374,2 +374,45 @@ var ISRG_ROOT = (function () { try { return fs.readFileSync(path.join(__dirname,
@@ -64,9 +64,17 @@ index 6226a91..dc412b7 100644
 +    coverReq.setTimeout(9000,function(){coverReq.abort()});
 +  } else if (req.method === 'GET' && (m = /^\/animelib(\/api\/(anime\?q=[^&]+|anime\?page=[1-9][0-9]{0,3}|episodes\?anime_id=[0-9a-z-]+|episodes\/\d+))$/.exec(req.url))) {
      // AnimeLib's API answers only with its site's Referer. Its certificate comes from ISRG Root X1,
-@@ -547,2 +601,22 @@ http.createServer(function (req, res) {
+@@ -539,3 +593,3 @@ http.createServer(function (req, res) {
+     res.end(JSON.stringify({signed: !!animelibAuth, auth: animelibAuth, login: animelibLogin ? animelibLogin.result || 'waiting' : ''}));
+-  } else if (req.method === 'GET' && (m = /^\/animelib\/video\?p=(%2Fuploads%2Fconverted_videos%2Fanime%2F[A-Za-z0-9%._-]+\.mp4)$/.exec(req.url))) {
++  } else if (req.method === 'GET' && (m = /^\/animelib\/video\?p=(%2Fuploads%2Fconverted_videos%2Fanime%2F[A-Za-z0-9%._-]+\.mp4)(?:&fast=([1-9]\d{1,9}))?$/.exec(req.url))) {
+     // AnimeLib's MP4 files need a Referer (any), which Lampa's player does not send. Relayed with
+@@ -547,2 +601,29 @@ http.createServer(function (req, res) {
      var location = animeLocation(vpath);
 +    if (location.host === 'video2.cdnlibs.org') {
++      var fastPosition = Number(m[2]);
++      headers['Access-Control-Expose-Headers']='X-Fast-MP4, Content-Range';
++      headers['X-Fast-MP4']='1';
 +      var relay, released = false;
 +      videoActive++;
 +      function release() {
@@ -78,6 +86,10 @@ index 6226a91..dc412b7 100644
 +      videoTransport(function (port) {
 +        if (released) return;
 +        if (!port) { res.writeHead(502, headers); res.end(); return; }
++        if (fastPosition) {
++          require('./fast-mp4').send(req,res,headers,port,vpath,fastPosition,release);
++          return;
++        }
 +        relay = http.get({host:'127.0.0.1',port:port,path:vpath,headers:vh},function(r){
 +          ['content-type','content-length','content-range','accept-ranges'].forEach(function(k){if(r.headers[k])headers[k]=r.headers[k];});
 +          res.writeHead(r.statusCode,headers);
@@ -87,7 +99,7 @@ index 6226a91..dc412b7 100644
 +      return;
 +    }
      var up = https.get({host: location.host, path: location.path, ca: ISRG_ROOT, headers: vh}, function (r) {
-@@ -595,6 +669,6 @@ http.createServer(function (req, res) {
+@@ -595,6 +676,6 @@ http.createServer(function (req, res) {
      }).on('error', function (e) { note('yummy ' + e.message); res.writeHead(502, headers); res.end(String(e.message)); });
 -  } else if (req.method === 'GET' && (m = /^\/zetvideo\/vod\/(\d+)$/.exec(req.url))) {
 +  } else if (req.method === 'GET' && (m = /^\/zetvideo\/(vod|serial)\/(\d+)$/.exec(req.url))) {
@@ -97,22 +109,22 @@ index 6226a91..dc412b7 100644
 +    https.get({host: 'zetvideo.net', path: '/' + m[1] + '/' + m[2], ca: ISRG_ROOT,
        headers: {'Referer': 'https://uafix.net/', 'User-Agent': 'Mozilla/5.0 (Web0S; Linux/SmartTV)'}}, function (r) {
 diff --git a/browser/appinfo.json b/browser/appinfo.json
-index 59227dd..86ca1f0 100644
+index 59227dd..f5e6f64 100644
 --- a/browser/appinfo.json
 +++ b/browser/appinfo.json
 @@ -2,3 +2,3 @@
    "id": "com.claudespace.tvbrowser",
 -  "version": "0.4.38",
-+  "version": "0.4.43",
++  "version": "0.4.48",
    "vendor": "Claude Space",
 diff --git a/lampa2/appinfo.json b/lampa2/appinfo.json
-index 5bdac75..02b0c5e 100644
+index 5bdac75..442949e 100644
 --- a/lampa2/appinfo.json
 +++ b/lampa2/appinfo.json
 @@ -2,3 +2,3 @@
    "id": "com.claudespace.lampa2",
 -  "version": "1.1.1",
-+  "version": "1.1.19",
++  "version": "1.1.23",
    "vendor": "Claude Space",
 diff --git a/lampa2/index.html b/lampa2/index.html
 index b0ce8b2..1abe94e 100644
@@ -139,3 +151,155 @@ index b0ce8b2..1abe94e 100644
 +})();
 +
  window.youtube_lazy_load = true;
+diff --git a/browser-helper/fast-mp4.js b/browser-helper/fast-mp4.js
+new file mode 100644
+index 0000000..b47e48b
+--- /dev/null
++++ b/browser-helper/fast-mp4.js
+@@ -0,0 +1,146 @@
++// Node 0.12. Virtual ftyp + moov + free + mdat, only for the checked AnimeLib
++// layout. Cache one index and up to 1 MiB of initial media. Stream the rest.
++'use strict';
++var http = require('http'), saved, limit = 2 * 1024 * 1024;
++function index(head, tail, pos) {
++  if (head.length !== 48 || head.readUInt32BE(0)!==32 || head.toString('ascii',4,8)!=='ftyp' ||
++      head.readUInt32BE(32)!==8 || head.toString('ascii',36,40)!=='free' ||
++      head.toString('ascii',44,48)!=='mdat' || 40+head.readUInt32BE(40)!==pos ||
++      tail.length<16 || tail.length>limit || tail.readUInt32BE(0)!==tail.length ||
++      tail.toString('ascii',4,8)!=='moov') throw Error('layout');
++  var tables=0;
++  function walk(i,end,depth) {
++    while(i<end) {
++      var n=tail.readUInt32BE(i),tag=tail.toString('ascii',i+4,i+8);
++      if(n<8 || i+n>end || depth>6)throw Error('box');
++      if(/^(trak|mdia|minf|stbl)$/.test(tag))walk(i+8,i+n,depth+1);
++      if(/^(co64|mvex|cmov|saio)$/.test(tag))throw Error('unsupported');
++      if(tag==='stco'){
++        if(n<16 || n!==16+tail.readUInt32BE(i+12)*4)throw Error('table');
++        for(var j=i+16;j<i+n;j+=4){
++          var off=tail.readUInt32BE(j);
++          if(off<48 || off>=pos || off+tail.length>4294967295)throw Error('offset');
++          tail.writeUInt32BE(off+tail.length,j);
++        }
++        tables++;
++      }
++      i+=n;
++    }
++  }
++  walk(8,tail.length,0);
++  if(!tables)throw Error('no chunks');
++  return {prefix:Buffer.concat([head.slice(0,32),tail]),total:pos+tail.length,shift:tail.length};
++}
++exports.index=index;
++exports.send=function(req,res,headers,port,file,pos,release){
++  var key=file+'#'+pos, active=[], stopped=false, timer=setTimeout(fail,12500);
++  function stop(){
++    if(stopped)return;
++    stopped=true;clearTimeout(timer);
++    active.forEach(function(x){if(!x.complete)x.abort();});
++    release();
++  }
++  res.once('close',stop);res.once('finish',stop);
++  function fail(){
++    if(stopped)return;
++    if(!res.headersSent){res.writeHead(502,headers);res.end();}
++    else if(res.socket)res.socket.destroy();
++    stop();
++  }
++  function fetchPart(a,b,cb){
++    if(stopped)return;
++    var x=http.get({host:'127.0.0.1',port:port,path:file,agent:false,headers:{Range:'bytes='+a+'-'+b}},function(r){
++      if(stopped){r.destroy();return;}
++      var m=/^bytes (\d+)-(\d+)\/(\d+)$/.exec(r.headers['content-range']||'');
++      if(r.statusCode!==206 || !m || +m[1]!==a || +m[2]!==Math.min(b,+m[3]-1) || +m[2]<a)return fail();
++      r.on('error',fail);r.on('aborted',fail);
++      r.on('end',function(){x.complete=true;});
++      cb(r,+m[3]);
++    });
++    active.push(x);x.on('error',fail);
++  }
++  function serve(info){
++    if(stopped)return;
++    var range=req.headers.range,m=/^bytes=(\d+)-(\d*)$/.exec(range||'');
++    var a=m?+m[1]:0,b=m&&m[2]?Math.min(+m[2],info.total-1):info.total-1;
++    if((range&&!m)||b<a){res.writeHead(416,{'Content-Range':'bytes */'+info.total});res.end();return;}
++    function start(){
++      clearTimeout(timer);
++      headers['Content-Type']='video/mp4';headers['Accept-Ranges']='bytes';
++      headers['Content-Length']=b-a+1;
++      if(m)headers['Content-Range']='bytes '+a+'-'+b+'/'+info.total;
++      res.writeHead(m?206:200,headers);
++      if(a<info.prefix.length)res.write(info.prefix.slice(a,b+1));
++    }
++    if(b<info.prefix.length){start();res.end();return;}
++    // Let webOS parse metadata and request a resume position while the CDN
++    // is still preparing the long media response.
++    var sent=a<info.prefix.length;
++    if(sent)start();
++    function pipe(r,total){
++      if(total!==info.total)return fail();
++      if(!sent)start();
++      r.pipe(res);
++    }
++    // After a seek the TV discards the initial buffer. Fetch two short
++    // consecutive ranges together. Deliver them strictly in order, starting
++    // the long response only when the first socket has drained.
++    var first=Math.max(a,info.prefix.length)-info.shift,last=b-info.shift,step=2097152;
++    if(!sent && last-first>=3*step){
++      var pending=[],turn=0;
++      function segment(n){
++        var from=first+n*step;
++        fetchPart(from,n===2?last:from+step-1,function(r,total){
++          if(total!==info.total)return fail();
++          pending[n]=r;
++          if(n===turn)drain();
++        });
++      }
++      function drain(){
++        var r=pending[turn];
++        if(!r||stopped)return;
++        if(!res.headersSent)start();
++        if(turn===2)return r.pipe(res);
++        r.once('end',function(){
++          pending[turn++]=null;
++          if(turn===1)segment(2);
++          drain();
++        });
++        r.pipe(res,{end:false});
++      }
++      segment(0);segment(1);
++    }else if(early){
++      if(early.response)pipe(early.response,early.total);
++      else early.ready=pipe;
++    }else fetchPart(first,last,pipe);
++  }
++  if(saved && saved.key===key && Date.now()-saved.at<600000)return serve(saved);
++  var pieces=[];
++  function small(id,a,b){
++    fetchPart(a,b,function(r,total){
++      if(total<=pos || total-pos>limit)return fail();
++      var chunks=[],size=0;
++      r.on('data',function(c){size+=c.length;if(size>b-a+1)return fail();chunks.push(c);});
++      r.on('end',function(){
++        if(stopped)return;
++        if(size!==(id?total-pos:b+1))return fail();
++        pieces[id]=Buffer.concat(chunks);
++        if(!pieces[0]||!pieces[1])return;
++        try {saved=index(pieces[0].slice(0,48),pieces[1],pos);}catch(e){return fail();}
++        saved.prefix=Buffer.concat([saved.prefix,pieces[0].slice(32)]);
++        saved.key=key;saved.at=Date.now();serve(saved);
++      });
++    });
++  }
++  var split=Math.min(1048576,pos),early;
++  small(0,0,split-1);small(1,pos,pos+limit-1);
++  // The remainder is contiguous through the end of mdat. Overlap only on
++  // open-ended starts, never on probes or seeks. Node backpressure bounds RAM.
++  if(split<pos && (!req.headers.range||req.headers.range==='bytes=0-')){
++    early={};
++    fetchPart(split,pos-1,function(r,total){
++      if(early.ready)early.ready(r,total);
++      else {early.response=r;early.total=total;}
++    });
++  }
++};
