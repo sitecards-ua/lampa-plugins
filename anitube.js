@@ -91,12 +91,38 @@
       hlsVariants(data.url, done);
     });
   }
+  var moonState;
+  function moonWorks(page, done) {
+    if (moonState !== undefined) return done(moonState);
+    moonVariants(moonPage(page), function (error, url) { moonState = !error && !!url; done(moonState); });
+  }
+  // PeerTube in UA: an open API; the playlist goes through the helper (see /peertube there).
+  var PEERTUBE = /^https:\/\/peertube\.in\.ua\/videos\/embed\/([A-Za-z0-9-]{10,40})/;
+  function peertubeStream(page, done) {
+    getJson('https://peertube.in.ua/api/v1/videos/' + PEERTUBE.exec(page)[1], function (error, data) {
+      var list = !error && data && data.streamingPlaylists && data.streamingPlaylists[0];
+      var path = list && /^https:\/\/media\.peertube\.in\.ua(\/streaming-playlists\/.+-master\.m3u8)$/.exec(list.playlistUrl);
+      if (!path) return done(error || 'PeerTube не дав відео');
+      var qualities = {}, best = 0;
+      (list.files || []).forEach(function (f) {
+        var h = f.resolution && f.resolution.id;
+        if (!h) return;
+        qualities[qualityName(h)] = HELPER + '/peertube/' + h + '.m3u8?p=' + path[1];
+        if (h > best) best = h;
+      });
+      // The TV's own player: with hls.js the webOS clears its memory every 5 s and the panel freezes for 0.5–0.8 s.
+      done(best ? null : 'PeerTube не дав відео', best && qualities[qualityName(best)], qualities, true);
+    });
+  }
   function bySubs(a, b) { return a.subs - b.subs; }
   function attr(el, name) { return el.getAttribute(name) || ''; }
 
   // Kodik (the player of AnimeLib and YummyAnime), the way online_mod reads it: the episode's page carries
   // urlParams and vInfo, the player script names the POST address (atob), the answer lists HLS links per
   // quality, each ROT18 + base64. Its CDN allows any origin, so Lampa plays the link itself.
+  // Streams tried in the TV's own player: it starts them in 2.5–3 s (hls.js: 6–8 s), and the panel does not
+  // freeze (with hls.js the webOS clears its memory every 5 s, 0.5–0.9 s each time). Others stay with hls.js.
+  var TV_PLAYER = /^https:\/\/(?:[\w-]+\.)*(?:tortuga\.tw|solodcdn\.com|hdvbua\.pro|zetvideo\.net)\//;
   var KODIK = 'https://kodikplayer.com', kodikInfo = '';
   function kodikUrl(link) { return /^\/\//.test(link) ? 'https:' + link : link; }
   function kodikDecode(s) {
@@ -129,7 +155,7 @@
             if (height > best) best = height;
           });
           var url = best && qualities[qualityName(best)];
-          done(url ? null : 'Kodik не дав відео', url, qualities);
+          done(url ? null : 'Kodik не дав відео', url, qualities, TV_PLAYER.test(url));
         }, body);
       }
       if (kodikInfo) return links();
@@ -168,6 +194,50 @@
   // voices(item, done) → [{title, subs, episodes: [{title, number, poster}] or load(done) giving them}];
   // page(episode, done) → the episode's MOON player page.
   var anitubeAlt = {};
+  // AniTube's own search at times finds nothing at all (22.12.2026: not even in a PC browser). Its site map
+  // lists every title page by a transliterated Ukrainian name, so the title is looked up there. The names
+  // drop some vowels ("titanv", "svt"), so only the consonants are compared. The map is read once a session.
+  var anitubeMap = null, SKELETON = {'б': 'b', 'в': 'v', 'г': 'g', 'ґ': 'g', 'д': 'd', 'ж': 'zh', 'з': 'z', 'к': 'k', 'л': 'l', 'м': 'm', 'н': 'n',
+    'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'ф': 'f', 'х': 'h', 'ц': 'c', 'ч': 'ch', 'ш': 'sh', 'щ': 'sch'};
+  function skeleton(name) {
+    return String(name || '').toLowerCase().replace(/[а-яіїєґё]/g, function (c) { return SKELETON[c] || ''; }).replace(/[ʼ’'`]/g, '')
+      .split(/[^a-z0-9]+/).map(function (w) { return w.replace(/[aeiouy]/g, ''); })
+      .filter(function (w) { return w.length > 1 && !/^(\d+|szn|chstn|flm|v)$/.test(w); });
+  }
+  function anitubeByMap(query, done) {
+    if (!/[а-яіїєґ]{3}/i.test(query)) return done([]);
+    function pick() {
+      var words = skeleton(query);
+      if (!words.length) return done([]);
+      done(anitubeMap.map(function (t) {
+        var same = words.filter(function (w) { return t.words.indexOf(w) >= 0; }).length;
+        return {href: t.href, score: 2 * same / (words.length + t.words.length)};
+      }).filter(function (t) { return t.score > 0.6; }).sort(function (a, b) { return b.score - a.score; }).slice(0, 5)
+        .map(function (t) { return t.href; }));
+    }
+    if (anitubeMap) return pick();
+    request(ANITUBE.site + '/sitemap.xml', function (error, text) {
+      if (error) return done([]);
+      anitubeMap = (text.match(/https:\/\/anitube\.in\.ua\/\d+-[^<\/]+\.html/g) || []).map(function (href) {
+        return {href: href, words: skeleton(href.replace(/^.*\/\d+-|\.html$/g, ''))};
+      });
+      pick();
+    });
+  }
+  // A title page → a search result; one page after another: the site answers 429 to a burst.
+  function anitubePages(hrefs, done) {
+    var out = [];
+    (function next(i) {
+      if (i >= hrefs.length) return done(null, out);
+      request(hrefs[i], function (error, page) {
+        var m = !error && /intent\/tweet\?text=([^"&]*)/.exec(page || ''), parts = m ? m[1].replace(/&amp;/g, '&').split(' / ') : [];
+        parts = parts.map(function (p) { return p.replace(/(%20|\s)+https?:.*$/, '').trim(); });
+        var year = /Рік виходу[^0-9]{0,80}(\d{4})/.exec(page || '');
+        if (parts[0]) out.push({title: parts[0], alt: parts.slice(1), year: year ? +year[1] : 0, season: seasonOf(parts[0]), id: hrefs[i]});
+        next(i + 1);
+      });
+    }(0));
+  }
   var ANITUBE = {
     name: 'anitube', title: 'AniTube', site: 'https://anitube.in.ua',
     // Search by GET (since 12.2026 a POST search returns the empty form): results are .as-news blocks
@@ -189,7 +259,7 @@
         // Each page once per session and three at most per search: the site answers 429 to a burst.
         out = out.slice(0, 3);
         var left = out.length;
-        if (!left) return done(null, out);
+        if (!left) return anitubeByMap(query, function (hrefs) { anitubePages(hrefs, done); });
         out.forEach(function (t) {
           function use(alt) { if (alt && alt.length) t.alt = alt; if (!--left) done(null, out); }
           if (anitubeAlt[t.id]) return use(anitubeAlt[t.id]);
@@ -219,13 +289,13 @@
             groups[key].push({title: text, number: +(/\d+/.exec(text) || [groups[key].length + 1])[0], page: file});
           });
           // Each voice-over has its episodes per player, not always the same ones. Per episode the best one
-          // that plays here: ASHDI (1080p, over http), then Tortuga, then MOON (via the helper; down since
-          // 12.2026); FENIX does not play on this TV.
+          // that plays here: ASHDI (1080p, over http), then Tortuga, PeerTube, then MOON (via the helper; down
+          // since 12.2026: its pages are encrypted anew); FENIX does not play on this TV.
           var voices = {}, voiceOrder = [];
           order.forEach(function (key) {
             var first = groups[key][0].page, moon = !!moonPage(first), ashdi = /^https?:\/\/ashdi\.vip\//.test(first),
-              tortuga = /^https?:\/\/tortuga\.tw\//.test(first), rank = ashdi ? 3 : tortuga ? 2 : 1;
-            if (!moon && !ashdi && !tortuga) return;
+              tortuga = /^https?:\/\/tortuga\.tw\//.test(first), peertube = !!PEERTUBE.exec(first), rank = ashdi ? 4 : tortuga ? 3 : peertube ? 2 : 1;
+            if (!moon && !ashdi && !tortuga && !peertube) return;
             var parts = [], path = key.split('_');
             for (var i = 2; i <= path.length; i++) { var name = names[path.slice(0, i).join('_')]; if (name) parts.push(name); }
             // The player name says nothing to the viewer.
@@ -236,13 +306,22 @@
             if (!voices[title]) { voices[title] = {title: title, subs: subs, byNumber: {}}; voiceOrder.push(title); }
             groups[key].forEach(function (e) {
               var had = voices[title].byNumber[e.number];
-              if (!had || rank > had.rank) voices[title].byNumber[e.number] = {title: e.title, number: e.number, page: e.page, ashdi: ashdi, tortuga: tortuga, rank: rank};
+              if (!had || rank > had.rank) voices[title].byNumber[e.number] = {title: e.title, number: e.number, page: e.page, ashdi: ashdi, tortuga: tortuga, peertube: peertube, rank: rank};
             });
           });
-          done(null, voiceOrder.map(function (title) {
+          var list = voiceOrder.map(function (title) {
             var v = voices[title], byNumber = v.byNumber;
             return {title: v.title, subs: v.subs, episodes: inOrder(Object.keys(byNumber).map(function (n) { return byNumber[n]; }))};
-          }).filter(function (v) { return v.episodes.length; }).sort(bySubs));
+          }).filter(function (v) { return v.episodes.length; }).sort(bySubs);
+          function moonOnly(v) { return v.episodes.every(function (e) { return moonPage(e.page); }); }
+          var only = list.filter(moonOnly);
+          if (!only.length) return done(null, list);
+          // A voice-over that only MOON has, while MOON does not play here: said in its name, and last.
+          moonWorks(only[0].episodes[0].page, function (works) {
+            if (works) return done(null, list);
+            only.forEach(function (v) { v.title += ' (лише MOON — не грає)'; });
+            done(null, list.filter(function (v) { return only.indexOf(v) < 0; }).concat(only));
+          });
         });
       });
     },
@@ -254,6 +333,7 @@
         if (!v) return done(error || 'Tortuga не дав відео');
         hlsVariants(v.episodes[0].file, done);
       });
+      if (episode.peertube) return peertubeStream(episode.page, done);
       moonVariants(moonPage(episode.page), done);
     }
   };
@@ -484,6 +564,18 @@
     d.body.appendChild(script);
   }
 
+  // A page whose video has had a MediaSource is never freed by the TV's Chromium 53: 7 MB for each voice-over
+  // checked, 270 MB after one title, until the TV closes Lampa. Reading the qualities needs only the manifest,
+  // so a probe gets a MediaSource that does nothing (measured 22.12.2026: nothing left behind).
+  function parNoMedia(w) {
+    function None() { this.readyState = 'closed'; this.sourceBuffers = []; this.duration = NaN; }
+    None.isTypeSupported = function () { return true; };
+    None.prototype = {addEventListener: function () {}, removeEventListener: function () {}, addSourceBuffer: function () { return {}; }, endOfStream: function () {}};
+    var create = w.URL.createObjectURL;
+    w.MediaSource = w.WebKitMediaSource = None;
+    w.URL.createObjectURL = function (o) { return o instanceof None ? '' : create.call(w.URL, o); };
+  }
+
   // Use the embedded player's manifest loader, without starting segment loads or playback.
   function releaseParFrame(f) {
     if (!f) return;
@@ -518,7 +610,7 @@
         if (+cur.episode !== ep.number || +cur.season !== ep.season || +cur.voiceId !== ep.voice) return finish();
         var el = d.querySelector('.video-js'), p = el && el.player;
         if (!p) {
-          if (!legacy && !w.BUILD_VERSION && d.readyState === 'complete') { legacy = true; parLegacy(d); }
+          if (!legacy && !w.BUILD_VERSION && d.readyState === 'complete') { legacy = true; if (w.URL) parNoMedia(w); parLegacy(d); }
           return;
         }
         var h = p.tech({IWillNotUseThisInPlugins:true}).hlsjs;
@@ -1228,7 +1320,7 @@
         var menu = {}, uhd = '', list = [];
         function fallback() {
           if (!kodik) return done('Немає сумісного відео цієї озвучки');
-          kodikStream(kodik.src, function (error, url, q) { done(error, url, q, false); });
+          kodikStream(kodik.src, function (error, url, q, native) { done(error, url, q, native); });
         }
         if (!own) return fallback();
         own.video.quality.forEach(function (v) {
@@ -1385,7 +1477,7 @@
             function inspect(error, text) {
               if (error) return done(null, seasons);
               // Reuse the initial VOD/ASHDI iframe once, without retaining the entire page.
-              var player = /<iframe\b[^>]*\ssrc="https:\/\/(?:zetvideo\.net\/vod\/\d+|ashdi\.vip\/[^"]+)"[^>]*>/.exec(text);
+              var player = /<iframe\b[^>]*\ssrc="https:\/\/(?:zetvideo\.net\/vod\/\d+|ashdi\.vip\/[^"]+)"[^>]*>/.exec(text.replace(/src="\/\//g, 'src="https://'));
               if (player) eps[0].initialPlayer = player[0];
               UAFLIX.playlist(text, function (list) {
                 var selected = list.filter(function (v) { return v.season === first.season; });
@@ -1455,6 +1547,8 @@
       if (episode.file) return hlsVariants(episode.file, done);
       function resolvePage(error, page) {
         if (error) return done(error);
+        // Some episodes name the player without "https:" (Рік та Морті, seasons 1–8).
+        page = page.replace(/src="\/\//g, 'src="https://');
         var zet = /<iframe[^>]+src="https:\/\/zetvideo\.net\/vod\/(\d+)/.exec(page);
         if (!zet) {
           var ashdi = /<iframe[^>]+src="(https:\/\/ashdi\.vip\/[^"]+)"/.exec(page);
@@ -1520,10 +1614,18 @@
   }
   // An ASHDI master over http lists its variants all as 480; each quality is its own folder after /hls/.
   function ashdiHls(master, done) {
-    var m = ashdiHttp(master), q = {};
-    if (!/\/hls\/[^\/]+\/index\.m3u8/.test(m)) return done(null, m, null, true);
-    ['1080', '720', '480'].forEach(function (h) { q[h + 'p'] = m.replace('/hls/', '/hls/' + h + '/'); });
-    done(null, q['1080p'], q, true);
+    // Only the listed ones exist: 1080 of a 720p file answers 200 with an empty playlist, and nothing plays.
+    var m = ashdiHttp(master);
+    request(m, function (error, text) {
+      if (error) return done(error);
+      var q = {}, best = 0;
+      (String(text).match(/https?:\/\/[^\s"]+\/hls\/\d+\/[^\s"]+\.m3u8/g) || []).forEach(function (link) {
+        var h = +/\/hls\/(\d+)\//.exec(link)[1];
+        q[qualityName(h)] = ashdiHttp(link);
+        if (h > best) best = h;
+      });
+      done(null, best ? q[qualityName(best)] : m, best ? q : null, true);
+    });
   }
   function ashdiStream(address, done) {
     var s = /[?&]season=(\d+)/.exec(address), e = /[?&]episode=(\d+)/.exec(address);
@@ -1556,7 +1658,7 @@
         qualities[qualityName(height)] = link;
         if (height > best) { best = height; url = link; }
       });
-      done(null, url || master, url ? qualities : null);
+      done(null, url || master, url ? qualities : null, TV_PLAYER.test(url || master));
     });
   }
   function absolute(link, base) {
@@ -1674,6 +1776,11 @@
       list.forEach(function (s, i) { out.push(voice(name, episodes(s.folder), number(s.title, i + 1))); });
     } else if (list[0].folder) {
       list.forEach(function (v) { out.push(voice(v.title || name, episodes(v.folder))); });
+    } else if (list.filter(function (v) { return /^\s*(?:\d+\s*[.\-]?\s*(?:сер|сери|епізод|эпизод|ep)|(?:серія|серия|епізод|эпизод|episode)\s*\d)/i.test(v.title || ''); }).length > 1) {
+      // Episodes at once: one season, one voice-over (Moviestape); the specials ("OVA 1") are a row of their own.
+      var special = /\bova\b|\bona\b|спеш|спец|special/i;
+      out.push(voice(name, episodes(list.filter(function (v) { return !special.test(v.title || ''); }))));
+      out.push(voice(name + ' · OVA', episodes(list.filter(function (v) { return special.test(v.title || ''); }))));
     } else {
       list.forEach(function (v) { if (v.file) out.push(voice(v.title || name, [{title: '1 серія', number: 1, file: v.file}])); });
     }
@@ -1703,13 +1810,13 @@
     stream: function (episode, done) { hlsVariants(episode.file, done); }
   };
   // A title page with an HDVB player (Eneyida, UASerials): the player's Playerjs playlist. Series have
-  // /embed/, films /vid/; the page's trailer is HDVB too (/trailer/) and is not taken.
+  // /embed/ or /embd/, films /vid/; the page's trailer is HDVB too (/trailer/, or /vid/…?tr=1) and is not taken.
   function hdvbVoices(page, name, done) {
     request(page, function (error, text) {
-      var embed = !error && /<iframe[^>]+?(?:data-)?src="(https:\/\/hdvbua\.pro\/(?:embed|vid)\/[^"]+)"/.exec(text);
+      var embed = !error && /<iframe[^>]+?(?:data-)?src="(https:\/\/hdvbua\.pro\/(?:embed|embd|vid)\/(?![^"]*[?&;]tr=1)[^"]+)"/.exec(text);
       if (error || !embed) return done(error || 'на сторінці немає плеєра HDVB');
       request(embed[1].replace(/&amp;/g, '&'), function (error, player) {
-        if (error) return done(error);
+        if (error) return done(error === 'HTTP 404' ? 'відео прибрали з сайту' : error);
         var file = /\bfile:\s*'(\[[\s\S]*?\])'/.exec(player) || /\bfile:\s*"([^"]+)"/.exec(player);
         if (!file) return done('HDVB не дав відео');
         done(null, playerjsVoices(file[1], name));
@@ -1811,7 +1918,7 @@
         if (error) return done(error);
         done(null, ((data && data.content) || []).map(function (r) {
           var n = r.names || {};
-          return {title: n.ukr || n.eng, original: n.romaji, alt: [n.eng], year: r.year || 0, season: seasonOf(n.ukr), id: r.code};
+          return {title: n.ukr || n.eng, original: n.romaji, alt: [n.eng], year: r.year || 0, season: seasonOf(n.ukr), film: r.type === 'Фільм', id: r.code};
         }));
       });
     },
@@ -1828,7 +1935,10 @@
     stream: function (episode, done) {
       var names = {fhd: '1080p', hd: '720p', sd: '480p'}, qualities = {}, url = '';
       ['sd', 'hd', 'fhd'].forEach(function (k) { if (episode.qualities[k]) { qualities[names[k]] = episode.qualities[k]; url = episode.qualities[k]; } });
-      done(url ? null : 'Unimay не дав відео', url, qualities);
+      // Through the helper: the API's own redirect loses the segments (see /unimay/ there).
+      function local(u) { var x = /^https:\/\/api\.unimay\.media(\/v2\/hls\/[0-9a-f-]{36}\/[A-Za-z0-9_-]+\/index\.m3u8)$/.exec(u); return x ? HELPER + '/unimay' + x[1] : u; }
+      Object.keys(qualities).forEach(function (q) { qualities[q] = local(qualities[q]); });
+      done(url ? null : 'Unimay не дав відео', local(url), qualities);
     }
   };
   // Mikai (mikai.me, Ukrainian anime): its JSON API (any origin) lists each title's voice-over teams with
@@ -2112,6 +2222,8 @@
   function matches(result, movie, names) {
     // Found by the card's own TMDB number.
     if (result.tmdb) return true;
+    // A film is not a season of the series ("Магічна битва: 0 Фільм").
+    if (result.film && movie.name) return false;
     names = names || [movie.title, movie.name, movie.original_title, movie.original_name];
     var same = [result.title, result.original].concat(result.alt || []).some(function (r) { return names.some(function (n) { return sameName(r, n); }); });
     var year = +String(movie.release_date || movie.first_air_date || '').slice(0, 4);
@@ -3141,7 +3253,7 @@
         });
         _this.buildFilter();
         if (error) return _this.empty(source.title + ': ' + error);
-        if (!voices.length) return _this.empty('Тут немає плеєра MOON, а інші плеєри на цьому ТВ не працюють');
+        if (!voices.length) return _this.empty('Тут немає плеєра, який грає на цьому ТВ');
         remember();
         _this.draw();
       }
@@ -3339,7 +3451,7 @@
         return rows;
       }
       function where(e) {
-        var qq = e.src === PARLORATE ? parVoiceQuality(e.voice) : e.src === ANIMELIB && animeLabel(e.voice, true) || avail[e.src.name].quality;
+        var qq = e.src === PARLORATE ? parVoiceQuality(e.voice) : e.src === ANIMELIB && animeLabel(e.voice, true) || e.voice.quality || avail[e.src.name].quality;
         return shortSite(e.src) + (qq ? ' ' + qq : '');
       }
       function collect(n, done) { gather(n, done); }
@@ -3348,7 +3460,7 @@
       function bestEntry(row) {
         var best = row.entries[0], top = -9;
         row.entries.forEach(function (e) {
-          var q = e.src === PARLORATE ? parVoiceQuality(e.voice) : e.src === ANIMELIB && animeLabel(e.voice, true) || avail[e.src.name].quality;
+          var q = e.src === PARLORATE ? parVoiceQuality(e.voice) : e.src === ANIMELIB && animeLabel(e.voice, true) || e.voice.quality || avail[e.src.name].quality;
           var r = q === '—' ? -1 : qualityRank(q);
           if (r > top) { top = r; best = e; }
         });
@@ -3424,9 +3536,46 @@
           item.animeSubtitle = function () { return animeLabel(v, true); };
           item.subtitle = item.animeSubtitle();
         });
+        else voiceItems.forEach(function (item) { item.subtitle = voiceQuality(voices[item.index]); });
+        if (source === PARLORATE) updateVoices = function () { paintVoices(voiceItems); };
         pick('Озвучка', voiceItems, function (a) { filter.onSelect('filter', {stype: 'voice'}, a); });
+        if (source !== ANIMELIB && source !== PARLORATE) checkVoices(voiceItems);
       });
     };
+
+    // The quality of every voice-over in the menu of one site, before it is chosen: known ones at once, the
+    // rest read one by one while the menu is open.
+    function voiceQuality(v) {
+      return source === PARLORATE ? parVoiceQuality(v) || 'якість невідома' : v.quality ? v.quality : v.asked ? 'якість невідома' : 'перевіряю';
+    }
+    function paintVoices(items) {
+      var nodes = $('.selectbox-item');
+      items.forEach(function (item, i) {
+        var el = nodes.eq(i);
+        if ($.trim(el.find('.selectbox-item__title').text()) === item.title) el.find('.selectbox-item__subtitle').text(voiceQuality(voices[item.index]));
+      });
+    }
+    function checkVoices(items) {
+      var generation = animeMenu, from = source, list = voices, i = 0;
+      (function next() {
+        if (destroyed || generation !== animeMenu || source !== from || voices !== list) return;
+        while (i < items.length && (list[items[i].index].quality || list[items[i].index].asked)) i++;
+        if (i >= items.length) return;
+        var v = list[items[i].index];
+        // Kodik gives a voice-over's episodes only when asked.
+        if (!v.episodes && v.load) return v.load(function (error, eps) {
+          if (!error && !v.episodes) v.episodes = eps;
+          if (error) v.asked = true;
+          next();
+        });
+        if (!v.episodes || !v.episodes.length) { v.asked = true; return next(); }
+        qualityOf(from, v.episodes[0], function (label) {
+          v.quality = label || ''; v.asked = true;
+          if (!destroyed && generation === animeMenu && voices === list) paintVoices(items);
+          setTimeout(next, 150);
+        });
+      }());
+    }
 
     // TMDB season of the chosen title, for episode stills and names like online plugins.
     // UAFlix and Eneyida keep all seasons under one title: the voice-over carries its season.
@@ -3505,7 +3654,7 @@
         if (source !== PARLORATE && voice.quality === undefined) {
           voice.quality = '';
           qualityOf(source, voice.episodes[0], function (label) {
-            voice.quality = label;
+            voice.quality = label; voice.asked = true;
             if (voices[voiceIndex] === voice) scroll.render().find('.cs-anitube__quality').text(label);
           });
         }
@@ -3602,6 +3751,17 @@
       var playlist = voice.episodes.map(function (episode) {
         var cell = {title: [name, episode.title === name ? '' : episode.title, label(voice)].filter(Boolean).join(' · ')};
         cell.hls_type = src.native ? 'native' : 'hlsjs';
+        // On webOS Lampa starts every video twice, to read a torrent's sound tracks from the first go. Here a
+        // stream is one voice-over with one track: an empty list of tracks saves the second start (6.3 → 3.1 s).
+        cell.voiceovers = [];
+        // Should the TV's own player refuse a playlist, the same stream goes once through hls.js.
+        cell.error = function (work, play) {
+          var video = Lampa.PlayerVideo.video(), address = video && video.src || work.url;
+          if (work.hls_type !== 'native' || !/^https:.*\.m3u8/.test(address)) return;
+          work.hls_type = 'hlsjs';
+          log('own player failed, hls.js: ' + address.split('?')[0]);
+          play(address);
+        };
         // Lampa keeps the watch progress under the same key online plugins use, and the rows show it.
         try { cell.timeline = Lampa.Timeline.view(hash(episode.number)); } catch (error) {}
         // An ASHDI episode (UAFlix) goes to the TV's own player: hls.js could not read it.
@@ -3826,6 +3986,15 @@
     Lampa.Listener.follow('full', addButton);
     addUHD();
     log('loaded native-animelib-v1');
+    // hls.js may keep up to ten minutes of video ahead; the TV has 860 MB for everything and closes Lampa when
+    // they run out.
+    if (window.Hls && Hls.DefaultConfig) { Hls.DefaultConfig.maxMaxBufferLength = 120; Hls.DefaultConfig.backBufferLength = 30; }
+    // hls.js reports each hitch it has got over by itself ("details [bufferStalledError] fatal [false]") and
+    // Lampa keeps the line on the screen for good. Gone once the video plays on; a fatal error stays.
+    if (Lampa.PlayerVideo && Lampa.PlayerVideo.listener) Lampa.PlayerVideo.listener.follow('timeupdate', function () {
+      var line = document.querySelector('.player-info__error');
+      if (line && !/\bhide\b/.test(line.className) && /fatal \[false\]/.test(line.textContent)) $(line).addClass('hide').text('');
+    });
     resume();
   }
   if (window.appready) init();
