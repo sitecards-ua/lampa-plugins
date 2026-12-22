@@ -1999,8 +1999,15 @@
     },
     queries: function (n) { return [n.uk, n.en, n.romaji]; },
     stream: function (episode, done) {
-      var names = {fhd: '1080p', hd: '720p', sd: '480p'}, qualities = {}, url = '';
-      ['sd', 'hd', 'fhd'].forEach(function (k) { if (episode.qualities[k]) { qualities[names[k]] = episode.qualities[k]; url = episode.qualities[k]; } });
+      var names = {qhd: '1440p', fhd: '1080p', hd: '720p', sd: '480p'}, qualities = {}, url = '';
+      // These exact encodes disagree with their manifests. Replacements get a new path.
+      var qhd = episode.qualities.qhd || '';
+      if (/\/01a11d4b-adb6-7ccc-ae01-b431eac5d2de\/avc-2560x1440-4202\//.test(qhd)) names.qhd = '2560×1068';
+      ['sd', 'hd', 'fhd', 'qhd'].forEach(function (k) {
+        // HEVC marked AVC: webOS 4 plays audio only.
+        if (k === 'qhd' && /\/01a11d4b-b4d1-7abd-b96c-9512f5489f90\/avc-2560x1440-4192\//.test(qhd)) return;
+        if (episode.qualities[k]) { qualities[names[k]] = episode.qualities[k]; url = episode.qualities[k]; }
+      });
       // Through the helper: the API's own redirect loses the segments (see /unimay/ there).
       function local(u) { var x = /^https:\/\/api\.unimay\.media(\/v2\/hls\/[0-9a-f-]{36}\/[A-Za-z0-9_-]+\/index\.m3u8)$/.exec(u); return x ? HELPER + '/unimay' + x[1] : u; }
       Object.keys(qualities).forEach(function (q) { qualities[q] = local(qualities[q]); });
@@ -2299,9 +2306,22 @@
 
   // The best quality a voice-over has, read from its first episode's stream (the qualities a source gives).
   function qualityName(height) {
-    return height >= 2000 ? '4K' : height >= 1000 ? '1080p' : height >= 700 ? '720p' : height >= 470 ? '480p' : height ? height + 'p' : '';
+    return height >= 2000 ? '4K' : height === 1440 ? '1440p' : height >= 1000 ? '1080p' : height >= 700 ? '720p' : height >= 470 ? '480p' : height ? height + 'p' : '';
   }
-  function qualityRank(label) { return label === '4K' ? 2160 : parseInt(label, 10) || 0; }
+  // Lampa matches parseInt(menu key) against the global 1080 default before play.
+  // Keep numeric labels for probes, and scope the override to these specific streams.
+  function highMenu(src, voice, url, q) {
+    var top = src === UNIMAY ? (q && q['2560×1068'] ? '2560×1068' : '1440p') : (src === ANIMEON || src === MIKAI) && voice.title === '10GU' ? '4K' : '';
+    if (!top || !url || !q || q[top] !== url) return q;
+    var menu = {};
+    menu[top] = url;
+    Object.keys(q).sort(function (a, b) { return qualityRank(b) - qualityRank(a); }).forEach(function (k) {
+      var prefix = k === '1080p' ? 'Full HD ' : k === '720p' ? 'HD ' : 'SD ';
+      if (k !== top) menu[/^\d+p$/.test(k) ? prefix + k : k] = q[k];
+    });
+    return menu;
+  }
+  function qualityRank(label) { return label === '4K' ? 2160 : label === '2560×1068' ? 1439 : parseInt(label, 10) || 0; }
   function qualityOf(src, episode, done) {
     if (src === PARLORATE) return done(parQuality(episode) || '…');
     src.stream(episode, function (error, url, qualities) {
@@ -3394,6 +3414,10 @@
       else source.voices(title, loaded);
     };
 
+    function siteQuality() {
+      var v = voices[voiceIndex], a = avail[source.name];
+      return source !== ANIMELIB && v && v.quality || a && a.quality || '';
+    }
     this.buildFilter = function () {
       // Sites that have the title first, then those still being checked, then the rest; otherwise in
       // SOURCES order.
@@ -3411,8 +3435,9 @@
       // How many sites have answered, while they are being asked.
       var answered = SOURCES.filter(function (s) { return avail[s.name] && avail[s.name].state !== 'wait'; }).length;
       filter.render().find('.filter--sort span').text('Джерело' + (answered && answered < SOURCES.length ? ' · ' + answered + ' із ' + SOURCES.length : ''));
-      var mine = avail[source.name];
-      filter.chosen('sort', [allMode ? 'Усі' : source === PARLORATE ? $.trim(shortSite(source) + ' ' + parVoiceQuality(voices[voiceIndex])) : source.title + (mine && mine.quality ? ' · ' + mine.quality : '')]);
+      // The chosen voice-over's own quality: one site may hold 720p and 4K ones (AnimeON, 10GU).
+      var own = siteQuality();
+      filter.chosen('sort', [allMode ? 'Усі' : source === PARLORATE ? $.trim(shortSite(source) + ' ' + parVoiceQuality(voices[voiceIndex])) : source.title + (own ? ' · ' + own : '')]);
       function group(title, stype, list, current) {
         return {title: title, subtitle: list[current] ? list[current].title : '', stype: stype,
           items: list.map(function (x, i) { return {title: x.title, selected: i === current, index: i}; })};
@@ -3569,7 +3594,7 @@
     this.allButtons = function (sb, vb, now) {
       var S = now && now.season || (titles[titleIndex] ? titles[titleIndex].season || 1 : 1), list = allSeasons();
       sb.toggleClass('hide', !movie.name).find('div').text(String(S)).removeClass('hide');
-      var q = source === PARLORATE ? parVoiceQuality(now) : now && source === ANIMELIB && animeLabel(now) || avail[source.name] && avail[source.name].quality;
+      var q = source === PARLORATE ? parVoiceQuality(now) : now && source === ANIMELIB && animeLabel(now) || siteQuality();
       vb.removeClass('hide').find('div').text(now ? now.title : '').toggleClass('hide', !now);
       // "Сайт": where the chosen voice-over plays from; another site of the same voice-over is one press away.
       var wb = headButton('filter--cs-site', 'Сайт');
@@ -3798,12 +3823,15 @@
             if (!destroyed && !Lampa.Player.opened()) getJson(HELPER + '/aksor/api/' + episode.aksor, function () {});
           }, 500);
         }
+        var separate10GU = (source === ANIMEON || source === MIKAI) && voice.title === '10GU';
         function row(episode, index) {
           var e = info[episode.number - 1] || {};
+          // Unimay already returned each episode's variants. No network probes.
+          if (source === UNIMAY) qualityOf(UNIMAY, episode, function (q) { episode.rowQuality = q; });
           var date = e.air_date ? e.air_date.split('-').reverse().join('.') : '';
           var item = Lampa.Template.get('cs_anitube_item', {
             title: episode.title, name: e.name && !/^(серія|епізод|episode)\s*\d+$/i.test(e.name) ? e.name : '',
-            info: label(voice), time: [e.runtime ? e.runtime + ' хв' : '', date].filter(Boolean).join(' · '), quality: source === PARLORATE ? parQuality(episode) : source === ANIMELIB ? (episode.lgQuality || '') : voice.quality || ''
+            info: label(voice), time: [e.runtime ? e.runtime + ' хв' : '', date].filter(Boolean).join(' · '), quality: source === UNIMAY ? episode.rowQuality : separate10GU && index ? episode.rowQuality || '' : source === PARLORATE ? parQuality(episode) : source === ANIMELIB ? (episode.lgQuality || '') : voice.quality || ''
           });
           var img = item.find('img')[0], src = e.still_path ? Lampa.TMDB.image('t/p/w300' + e.still_path) : episode.poster || still;
           if (src) {
@@ -3814,6 +3842,19 @@
           }
           try { item.find('.cs-anitube__timeline').append(Lampa.Timeline.render(Lampa.Timeline.view(hash(episode.number)))); } catch (error) {}
           item.on('hover:enter', function () { _this.play(index); });
+          if (separate10GU && index) item.on('hover:focus', function () {
+            var from = source;
+            setTimeout(function () {
+              if (destroyed || last !== item[0] || source !== from || voices[voiceIndex] !== voice ||
+                  episode.rowQuality || episode.checking || Lampa.Player.opened()) return;
+              episode.checking = true;
+              qualityOf(from, episode, function (quality) {
+                episode.checking = false;
+                episode.rowQuality = quality;
+                if (!destroyed && source === from && voices[voiceIndex] === voice) item.find('.cs-anitube__quality').text(quality);
+              });
+            }, 800);
+          });
           item.on('hover:focus', function (ev) { loadNearby(index); growAhead(index); warm(episode); last = ev.target; scroll.update($(ev.target), true); if(source===ANIMELIB)scheduleRows(); });
           scroll.append(item);
           return item;
@@ -3826,7 +3867,11 @@
           voice.quality = '';
           qualityOf(source, voice.episodes[0], function (label) {
             voice.quality = label; voice.asked = true;
-            if (voices[voiceIndex] === voice) scroll.render().find('.cs-anitube__quality').text(label);
+            if (!destroyed && voices[voiceIndex] === voice && label && label !== (avail[source.name] || {}).quality) _this.buildFilter();
+            if (source !== UNIMAY && voices[voiceIndex] === voice) {
+              var badges = scroll.render().find('.cs-anitube__quality');
+              (separate10GU ? badges.first() : badges).text(label);
+            }
           });
         }
       });
@@ -3852,7 +3897,7 @@
         }
         if(i<0)return;
         var h=video.videoHeight,w=video.videoWidth;
-        var label=e.type==='loadstart'||!h?'…':(w===3840&&h===2160?'4K':h+'p');
+        var label=e.type==='loadstart'||!h?'…':(w===3840&&h===2160?'4K':w===2560&&h===1068?'2560×1068':h+'p');
         var panelLabel=label;
         function paint(){
           if(currentPlay!==requestId||destroyed||Lampa.Player.playdata()!==work)return;
@@ -3916,7 +3961,7 @@
       function stream(episode, call) {
         src.stream(episode, function (error, url, qualities, native) {
           if (error || !url) log('no stream: ' + (error || 'no url'));
-          call(url || '', error, qualities, native);
+          call(url || '', error, highMenu(src, voice, url, qualities), native);
         });
       }
       // Tells our helper which second of an Aksor episode comes first: it fetches that piece ahead.
@@ -3936,6 +3981,13 @@
         // Should the TV's own player refuse a playlist, the same stream goes once through hls.js.
         cell.error = function (work, play) {
           var video = Lampa.PlayerVideo.video(), address = video && video.src || work.url;
+          var q = work.quality, top = src === UNIMAY ? (q && q['2560×1068'] ? '2560×1068' : '1440p') : '4K';
+          if (q && q[top] && q['Full HD 1080p'] && (address === q[top] || (/^blob:/.test(address) && work.url === q[top]))) {
+            delete q[top];
+            work.url = q['Full HD 1080p'];
+            play(work.url);
+            return;
+          }
           if (work.hls_type !== 'native' || !/^https:.*\.m3u8/.test(address)) return;
           work.hls_type = 'hlsjs';
           log('own player failed, hls.js: ' + address.split('?')[0]);
