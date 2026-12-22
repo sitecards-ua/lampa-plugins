@@ -1116,7 +1116,10 @@
       if (bytes[1] === 100) {
         if (ue() !== 1 || ue() || ue() || read() || read()) return false; // 8-bit 4:2:0
       } else if (bytes[1] !== 77) return false;
-      if (ue() > 12 || ue() !== 0 || ue() > 12) return false;
+      if (ue() > 12) return false;
+      // Order type 2 is a file without B-frames (One Piece, Muffin): plays as 1080p, not tried in 4K.
+      var order = ue();
+      if (order === 0 ? ue() > 12 : order !== 2 || !hd) return false;
       var refs = ue(); if(hd)return refs>0 && refs<=6 || refs===12 && 'lower';
       // At 3840x2160 level 5.1 permits floor(184320 / 32400) = 5.
       // Only four have played successfully here. Keep the untested case on HD.
@@ -1499,7 +1502,8 @@
           if (!h || !/^https:\/\/uafix\.net\/(films|serials|anime|cartoons|dorama)\//.test(href)) return;
           // "Українська / Original / English"; the search page shows no year.
           var names = (h.textContent || '').split(' / ').map(function (s) { return s.trim(); });
-          out.push({title: names[0], original: names[1], alt: names.slice(2), year: 0, season: 1, id: href});
+          // "Наруто Фільм 1", "Наруто 8 / … the Movie: …" stood in the series' list as its first episode.
+          out.push({title: names[0], original: names[1], alt: names.slice(2), year: 0, season: 1, film: /(^|[^а-яіїєґ])фільм|\bmovie\b/i.test(h.textContent), id: href});
         });
         done(null, out);
       }, 'do=search&subaction=search&story=' + encodeURIComponent(query));
@@ -3723,6 +3727,7 @@
       if (!voice.episodes.length) return this.empty('У цієї озвучки ще немає серій');
       // A film is one "episode" (AnimeON numbers it 0): call it by the card's name.
       if (!movie.name && voice.episodes.length === 1) voice.episodes[0].title = name;
+      var token = ++drawToken;
       episodesInfo(function (info) {
         if (destroyed || voices[voiceIndex] !== voice) return;
         var back = movie.backdrop_path || ownInfo && ownInfo.backdrop_path;
@@ -3735,7 +3740,26 @@
             if(img && img.csStill){img.src=img.csStill;img.csStill=null;}
           }
         }
-        voice.episodes.forEach(function (episode, index) {
+        // One Piece has 1180 episodes: drawn at once they freeze the TV, so the next rows come as the focus nears the end.
+        var drawn = 0, growing = false;
+        function grow(count) {
+          var from = drawn, nodes = [];
+          drawn = Math.min(voice.episodes.length, drawn + count);
+          for (var i = from; i < drawn; i++) nodes.push(row(voice.episodes[i], i)[0]);
+          return nodes;
+        }
+        function growAhead(index) {
+          if (growing || drawn >= voice.episodes.length || index < drawn - 20) return;
+          growing = true;
+          setTimeout(function () {
+            growing = false;
+            if (destroyed || voices[voiceIndex] !== voice || drawToken !== token) return;
+            var nodes = grow(30);
+            var now = Lampa.Controller.enabled();
+            if (nodes.length && now && now.name === 'content' && _this.inActivity()) Lampa.Controller.collectionAppend(nodes);
+          }, 0);
+        }
+        function row(episode, index) {
           var e = info[episode.number - 1] || {};
           var date = e.air_date ? e.air_date.split('-').reverse().join('.') : '';
           var item = Lampa.Template.get('cs_anitube_item', {
@@ -3751,9 +3775,11 @@
           }
           try { item.find('.cs-anitube__timeline').append(Lampa.Timeline.render(Lampa.Timeline.view(hash(episode.number)))); } catch (error) {}
           item.on('hover:enter', function () { _this.play(index); });
-          item.on('hover:focus', function (ev) { loadNearby(index); last = ev.target; scroll.update($(ev.target), true); if(source===ANIMELIB)scheduleRows(); });
+          item.on('hover:focus', function (ev) { loadNearby(index); growAhead(index); last = ev.target; scroll.update($(ev.target), true); if(source===ANIMELIB)scheduleRows(); });
           scroll.append(item);
-        });
+          return item;
+        }
+        grow(40);
         _this.loading(false);
         if(source===ANIMELIB)startRows(voice);
         if (source === PARLORATE) { queuePar(voice.episodes[0]); queueAllPar(voices); }
@@ -3770,7 +3796,7 @@
     // Lampa's own player, the voice-over as its playlist; each episode's stream is looked up when it is
     // played (online_mod does the same with url as a function). hls_type 'hlsjs': Lampa loads the stream
     // with hls.js in its page, since MOON's CDN answers only a real browser (the TV's own player gets 403).
-    var closeFrame, currentPlay=0, stopMeter;
+    var closeFrame, currentPlay=0, stopMeter, drawToken=0;
     // Only a decoded frame can confirm the size of the current stream. A site's
     // menu can point two different quality labels at the same rendition.
     function meter(playlist,voice,src,requestId){
