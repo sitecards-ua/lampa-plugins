@@ -48,7 +48,10 @@
     if (post) x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
     if (language) x.setRequestHeader('Accept-Language', language);
     x.timeout = 20000;
-    x.onload = function () { done(x.status === 200 ? null : 'HTTP ' + x.status, x.responseText); };
+    x.onload = function () {
+      var wait = x.status === 429 && /"wait":(\d+)/.exec(x.responseText);
+      done(x.status === 200 ? null : x.status === 429 ? 'забагато запитів, зачекайте' + (wait ? ' ' + wait[1] + ' с' : '') : 'HTTP ' + x.status, x.responseText);
+    };
     x.onerror = function () { done('мережа недоступна (чи запущено «Наш браузер»?)'); };
     x.ontimeout = function () { done('сайт не відповідає'); };
     x.send(post || null);
@@ -1114,7 +1117,7 @@
         if (ue() !== 1 || ue() || ue() || read() || read()) return false; // 8-bit 4:2:0
       } else if (bytes[1] !== 77) return false;
       if (ue() > 12 || ue() !== 0 || ue() > 12) return false;
-      var refs = ue(); if(hd)return refs>0 && refs<=6;
+      var refs = ue(); if(hd)return refs>0 && refs<=6 || refs===12 && 'lower';
       // At 3840x2160 level 5.1 permits floor(184320 / 32400) = 5.
       // Only four have played successfully here. Keep the untested case on HD.
       return refs > 0 && refs <= 4 && !read() && ue() === 239 && ue() === 134 && read() === 1;
@@ -1123,6 +1126,11 @@
 
   // Inspect one small range, or two when the MP4 index follows the media data.
   var fastOffsets = {};
+  // 4K files with more than four reference frames: the TV's decoder refuses them (error 4). Told that there are
+  // fewer, it plays them with broken squares (checked 22.12.2026), so the menu says why there is no 4K.
+  var animeHeavy = {};
+  // 1080p files that say 12 reference frames and use 7: our helper gives the TV 8 (fast-mp4.js).
+  var animeLower = {};
   function animeUhdProbe(url, done, hd) {
     var finished = false, active, deadline = Date.now() + 3500;
     function finish(ok) { if (!finished) { finished = true; done(ok); } }
@@ -1149,7 +1157,7 @@
           var size = d.getUint32(i), tag = s.substr(i + 4, 4);
           if (size < 8) break;
           if (tag === 'mdat' && start === 0) {
-            if (!hd && i===40 && s.substr(36,4)==='free' && x.getResponseHeader &&
+            if (i===40 && s.substr(36,4)==='free' && x.getResponseHeader &&
                 x.getResponseHeader('X-Fast-MP4')==='1') fastOffsets[url]=i+size;
             return range(i + size);
           }
@@ -1159,7 +1167,10 @@
                 (hd ? d.getUint16(j+44)>1920 || d.getUint16(j+46)>1080 : d.getUint16(j+44) !== 3840 || d.getUint16(j+46) !== 2160) || (a[k+9] & 31) !== 1) break;
             var end = k + 12 + d.getUint16(k+10);
             if (end > a.length || end > i + size || end > k - 4 + d.getUint32(k-4)) break;
-            return finish(animeSpsOK(a.subarray(k+12, end),hd));
+            var fits = animeSpsOK(a.subarray(k+12, end),hd);
+            if (!fits && !hd) animeHeavy[url] = true;
+            if (fits === 'lower') fits = animeLower[url] = canLower && !!fastOffsets[url];
+            return finish(fits);
           }
           i += size;
         }
@@ -1223,7 +1234,37 @@
     if (animePassed[url]) return '4K';
     return pending && !voice.uhdChecked ? '…' : voice.quality;
   }
+  function animeWhy(voice) { return voice && voice.uhd && animeHeavy[voice.uhd] ? ' · 4K цей ТВ не тягне' : ''; }
   var cancelStart;
+  // The helper inside Lampa 2 since 1.1.32 can do it; an older one would answer 404.
+  var canLower = false;
+  request(HELPER + '/animelib/lower', function (error, text) { canLower = !error && /^8/.test(text); });
+  // Should the TV refuse such a file after all: the same voice-over's 720p, from the same moment.
+  function animeLowerGuard(file, url, kodik, qualities) {
+    var timer = setTimeout(clear, 65000);
+    function clear() {
+      clearTimeout(timer);
+      document.removeEventListener('error', check, true);
+      document.removeEventListener('playing', check, true);
+    }
+    function check(event) {
+      var v = event.target, item = Lampa.Player.playdata();
+      if (!v || v.tagName !== 'VIDEO' || (v.currentSrc || v.src) !== url) return;
+      clear();
+      if (event.type !== 'error' || !item || item.url !== url) return;
+      event.stopImmediatePropagation();
+      hdCache[file] = {ok: false, time: Date.now()};
+      log('1080p with fewer reference frames refused: ' + file.slice(-40));
+      kodikStream(kodik.src, function (error, next, q) {
+        if (Lampa.Player.playdata() !== item) return;
+        if (!error && next) { delete qualities['1080p']; for (var k in q) qualities[k] = q[k]; item.url = next; item.quality = qualities; v.src = next; }
+        else { v.src = url; }
+        v.play();
+      });
+    }
+    document.addEventListener('error', check, true);
+    document.addEventListener('playing', check, true);
+  }
   function animeStartGuard(uhd, hd, qualities) {
     if(cancelStart)cancelStart();
     var raw=uhd.split('&fast=')[0], timer = setTimeout(clear, 65000);
@@ -1369,6 +1410,11 @@
             var v = list.shift();
             if (!v) return finish(high);
             animeHD(v.url,function(ok) {
+              if (ok && animeLower[v.url] && fastOffsets[v.url]) {
+                var file = v.url;
+                v = {h: v.h, url: file + '&refs=8&fast=' + fastOffsets[file]};
+                if (!preview && !high && kodik) animeLowerGuard(file, v.url, kodik, menu);
+              }
               if (ok) return finish(high,v);
               if (kodik || high) return finish(high);
               next();
@@ -2261,7 +2307,7 @@
     // TMDB's original name for that number is the card's.
     var own = !movie.source || movie.source === 'tmdb';
     if (!movie.id || !own && !/^\d+$/.test(String(movie.id))) return finish();
-    var url = Lampa.TMDB.api((movie.name ? 'tv/' : 'movie/') + movie.id + '?api_key=' + Lampa.TMDB.key() + '&language=en-US&append_to_response=alternative_titles');
+    var url = Lampa.TMDB.api((movie.name ? 'tv/' : 'movie/') + movie.id + '?api_key=' + Lampa.TMDB.key() + '&language=en-US&append_to_response=alternative_titles,translations');
     new Lampa.Reguest().silent(url, function (json) {
       if (!own) {
         if (!plain(n.original) || !json || plain(json.original_name || json.original_title) !== plain(n.original)) return finish();
@@ -2272,6 +2318,11 @@
       alts.forEach(function (a) {
         if (a.iso_3166_1 === 'RU' && !n.ru) n.ru = a.title;
         if (a.iso_3166_1 === 'JP' && /^[\x00-\x7f]+$/.test(a.title) && !n.romaji) n.romaji = a.title;
+      });
+      // TMDB's own Russian name is a translation, not an alternative title: AnimeLib, YummyAnime and others use it.
+      ((json && json.translations && json.translations.translations) || []).forEach(function (t) {
+        var ru = t.iso_639_1 === 'ru' && t.data && (t.data.name || t.data.title);
+        if (ru) { if (n.ru && n.ru !== ru) alts.push({title: n.ru}); n.ru = ru; }
       });
       n.alts = alts.map(function (a) { return a.title; }).slice(0, 30);
       finish();
@@ -2496,7 +2547,7 @@
     }
     function get(url,cb){
       idle(function(){
-        function failed(){idle(function(){failures++;cb(null)})}
+        function failed(x){if(x&&x.status===429)failures=4;idle(function(){failures++;cb(null)})}
         $.ajax({url:api+url,dataType:'text',timeout:8000}).done(function(text){
           idle(function(){
             var j;
@@ -2517,7 +2568,7 @@
       if(!alive())return;
       if(!queue.length||failures>=4){flush();return notify(null,added,failures)}
       var a=queue.shift();
-      function later(){setTimeout(function(){idle(step)},450)}
+      function later(){setTimeout(function(){idle(step)},2500)}
       get('episodes?anime_id='+a.slug_url,function(e){
         if(!e||!e.length)return later();
         get('episodes/'+e[0].id,function(ep){
@@ -2746,6 +2797,7 @@
           var badge=$('<span style="position:absolute;top:.55em;right:.55em;color:#16191b;border-radius:.25em;font-size:.82em;font-weight:700;padding:.18em .45em"></span>');
           badge.text(x.played?'4K · LG':'4K · файл').css('background',x.played?'#79e8b9':'#f5d372');
           node.find('.card__view').append(badge);
+          node.css('margin-bottom','1em');   // a name of two lines reached the posters below
           node.find('.card__age').text(x.voice).css({whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'});
           card.onEnter=function(){
             if(busy||disposed)return;
@@ -2807,9 +2859,29 @@
     var ref=button.parent().children('.menu__item').eq(2);if(ref.length&&ref[0]!==button[0])button.insertAfter(ref);
   }
 
+  // A card from "Ultra HD" has only AnimeLib's name and poster; for the rest Lampa would make up a film ("США, 8.0,
+  // Комедия", a grey poster). TMDB, if it knows the title, gives the description, the genres and the stills.
+  function blankCard(m) {
+    // Its covers open only through our helper.
+    var blank = {img: String(m.poster || "").replace("https://cover.cdnlibs.org/uploads/anime/", HELPER + "/animelib/uploads/anime/"), genres: [], overview: '', vote_average: 0, production_countries: []};
+    for (var k in blank) if (m[k] === undefined) m[k] = blank[k];
+  }
+  function ownCardInfo(m, done) {
+    var name = m.name || m.title, api = window.csCatalog;
+    if (!api || !api.find) return done(null);
+    api.find({key: 'al' + m.id, type: 'anime', film: !m.name, title: name, original: m.original_name || m.original_title,
+      year: parseInt(m.first_air_date || m.release_date, 10) || 0}, function (found) {
+      if (!found) return done(null);
+      new Lampa.Reguest().silent(Lampa.TMDB.api((found.name ? 'tv/' : 'movie/') + found.id + '?api_key=' + Lampa.TMDB.key() + '&language=uk'),
+        function (json) { done(json && json.id ? json : null); }, function () { done(null); });
+    });
+  }
+
   function component(object) {
     var _this = this;
     var scroll = new Lampa.Scroll({mask: true, over: true});
+    var ownCard = (object.movie || {}).source === 'animelib';
+    if (ownCard) blankCard(object.movie);
     var files = new Lampa.Explorer(object);
     var filter = new Lampa.Filter(object);
     // The list's height is the screen less the filter row (as online_mod does): without it the list grows
@@ -2817,6 +2889,21 @@
     scroll.minus(files.render().find('.explorer__files-head'));
     var movie = object.movie || {};
     var name = movie.title || movie.name || '';
+    // The same title in TMDB, for an AnimeLib card: {id, backdrop_path, season}; undefined until it is found.
+    var ownInfo, ownReady = [];
+    if (ownCard) ownCardInfo(movie, function (t) {
+      ownInfo = t || null;
+      ownReady.splice(0).forEach(function (f) { f(); });
+      if (destroyed) return;
+      var card = files.render(), later = seasonMark([movie.name, movie.original_name]) > 1 || /част|part|фильм/i.test(name + ' ' + (movie.original_name || ''));
+      card.find('.explorer-card__descr').text(t && t.overview || 'Опису немає.');
+      if (!t) return;
+      ownInfo.exact = !later;
+      card.find('.explorer-card__genres').text((t.genres || []).slice(0, 3).map(function (g) { return g.name; }).join(', '));
+      if (t.vote_average) card.find('.explorer-card__head-rate').removeClass('hide').find('span').text(t.vote_average.toFixed(1));
+    });
+    // The episodes do not wait for a slow TMDB.
+    if (ownCard) setTimeout(function () { if (ownInfo === undefined) { ownInfo = null; ownReady.splice(0).forEach(function (f) { f(); }); } }, 4000);
     var source = ANITUBE, titles = [], voices = [], titleIndex = 0, voiceIndex = 0, last = null, tmdb = {};
     var saved = object.csPick || movie.csUhdPick || (Lampa.Storage.get(CHOICE_KEY, '{}') || {})[movie.id] || {};
     var avail = {}, destroyed = false, manualSearch = false, allMode = !!Lampa.Storage.get(ALL_KEY, false);
@@ -3452,7 +3539,7 @@
       }
       function where(e) {
         var qq = e.src === PARLORATE ? parVoiceQuality(e.voice) : e.src === ANIMELIB && animeLabel(e.voice, true) || e.voice.quality || avail[e.src.name].quality;
-        return shortSite(e.src) + (qq ? ' ' + qq : '');
+        return shortSite(e.src) + (qq ? ' ' + qq : '') + (e.src === ANIMELIB ? animeWhy(e.voice) : '');
       }
       function collect(n, done) { gather(n, done); }
       // Picking a voice starts the site with the best checked quality; a site shown "—" (no LG-compatible file)
@@ -3533,7 +3620,7 @@
         if (source === ANIMELIB) voiceItems.forEach(function (item) {
           var v = voices[item.index];
           item.animeVoice = v;
-          item.animeSubtitle = function () { return animeLabel(v, true); };
+          item.animeSubtitle = function () { return animeLabel(v, true) + animeWhy(v); };
           item.subtitle = item.animeSubtitle();
         });
         else voiceItems.forEach(function (item) { item.subtitle = voiceQuality(voices[item.index]); });
@@ -3592,9 +3679,11 @@
     }
     function episodesInfo(done) {
       var s = season();
-      if (movie.source==='animelib'||!movie.name||!movie.id)return done([]);
+      if (ownCard && ownInfo === undefined) return ownReady.push(function () { episodesInfo(done); });
+      var id = ownCard ? ownInfo && ownInfo.exact && movie.name && ownInfo.id : movie.id;
+      if (!movie.name||!id)return done([]);
       if (tmdb[s]) return done(tmdb[s]);
-      var url = Lampa.TMDB.api('tv/' + movie.id + '/season/' + s + '?api_key=' + Lampa.TMDB.key() + '&language=uk');
+      var url = Lampa.TMDB.api('tv/' + id + '/season/' + s + '?api_key=' + Lampa.TMDB.key() + '&language=uk');
       new Lampa.Reguest().silent(url, function (json) { tmdb[s] = (json && json.episodes) || []; done(tmdb[s]); },
         function () { tmdb[s] = []; done([]); });
     }
@@ -3618,9 +3707,10 @@
       if (!voice.episodes.length) return this.empty('У цієї озвучки ще немає серій');
       // A film is one "episode" (AnimeON numbers it 0): call it by the card's name.
       if (!movie.name && voice.episodes.length === 1) voice.episodes[0].title = name;
-      var still = movie.backdrop_path ? Lampa.TMDB.image('t/p/w300' + movie.backdrop_path) : '';
       episodesInfo(function (info) {
         if (destroyed || voices[voiceIndex] !== voice) return;
+        var back = movie.backdrop_path || ownInfo && ownInfo.backdrop_path;
+        var still = back ? Lampa.TMDB.image('t/p/w300' + back) : ownCard ? movie.img : '';
         // Prime only nearby preview images on the LG, not the entire season.
         var thumbs=[];
         function loadNearby(index){
