@@ -2478,7 +2478,7 @@
   }
   // hls.js loaded the beginning first and Lampa then jumped to the saved second: 10.7 s on the TV. Now hls.js starts there.
   function startInPlace() {
-    if (!window.Hls || !Hls.DefaultConfig || !Lampa.Player.playdata) return;
+    if (!Lampa.Player.playdata) return;
     var normal = Hls.DefaultConfig.startPosition;
     Object.defineProperty(Hls.DefaultConfig, 'startPosition', {enumerable: true, configurable: true, set: function (v) { normal = v; }, get: function () {
       var work = Lampa.Player.playdata();
@@ -4173,16 +4173,20 @@
     log('loaded native-animelib-v1');
     // hls.js may keep up to ten minutes of video ahead; the TV has 860 MB for everything and closes Lampa when
     // they run out.
-    if (window.Hls && Hls.DefaultConfig) { Hls.DefaultConfig.maxMaxBufferLength = 120; Hls.DefaultConfig.backBufferLength = 30; }
-    // The TV may take over 2 s to show the first frame; hls.js then nudged the video by 0.1 s, and that seek cost 2 s more.
-    if (window.Hls && Hls.DefaultConfig) Hls.DefaultConfig.highBufferWatchdogPeriod = 5;
+    // Lampa loads hls.js after its plugins, so it is waited for (until 22.12.2026 none of this took effect).
+    (function hlsReady(tries) {
+      if (!window.Hls || !Hls.DefaultConfig) { if (tries) setTimeout(function () { hlsReady(tries - 1); }, 300); return; }
+      Hls.DefaultConfig.maxMaxBufferLength = 120; Hls.DefaultConfig.backBufferLength = 30;
+      // The TV may take over 2 s to show the first frame; hls.js then nudged the video by 0.1 s, and that seek cost 2 s more.
+      Hls.DefaultConfig.highBufferWatchdogPeriod = 5;
+      startInPlace();
+    }(400));
     // hls.js reports each hitch it has got over by itself ("details [bufferStalledError] fatal [false]") and
     // Lampa keeps the line on the screen for good. Gone once the video plays on; a fatal error stays.
     if (Lampa.PlayerVideo && Lampa.PlayerVideo.listener) Lampa.PlayerVideo.listener.follow('timeupdate', function () {
       var line = document.querySelector('.player-info__error');
       if (line && !/\bhide\b/.test(line.className) && /fatal \[false\]/.test(line.textContent)) $(line).addClass('hide').text('');
     });
-    startInPlace();
     resume();
   }
   if (window.appready) init();
