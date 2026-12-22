@@ -1547,6 +1547,12 @@
         }
         var film = [{title: 'UAFlix', subs: false, episodes: [{title: '1 серія', number: 1, page: item.id}]}];
         if (/zetvideo\.net\/vod\//.test(page)) return done(null, film);
+        // A series with no page per episode: one ASHDI player holds them all («Людина-бензопила»).
+        var whole = /<iframe\b[^>]*\ssrc=["'](?:https?:)?(\/\/ashdi\.vip\/serial\/\d+)/i.exec(page);
+        if (whole) return ashdiPlaylist('https:' + whole[1], function (error, list) {
+          var voices = error ? [] : playerjsVoices(list, 'UAFlix');
+          done(voices.length ? null : error || 'на сторінці немає серій', voices);
+        });
         UAFLIX.playlist(page, function (list) { done(null, list.length ? list : film); });
       });
     },
@@ -1590,7 +1596,7 @@
     },
     queries: function (n) { return [n.uk, n.en, n.original]; },
     stream: function (episode, done) {
-      if (episode.file) return hlsVariants(episode.file, done);
+      if (episode.file) return (/^https?:\/\/ashdi\.vip\//.test(episode.file) ? ashdiHls : hlsVariants)(episode.file, done);
       function resolvePage(error, page) {
         if (error) return done(error);
         // Some episodes name the player without "https:" (Рік та Морті, seasons 1–8).
