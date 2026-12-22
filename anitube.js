@@ -2470,6 +2470,32 @@
         }, 1000);
       }());
   }
+  // Where an episode goes on from, by Lampa's own rules; 0 — from the start.
+  function resumeAt(work) {
+    var line = work && work.timeline, time = line && +line.time || 0;
+    if (!line || time <= 10 || line.percent >= 90 || Lampa.Storage.field('player_timecode') !== 'continue') return 0;
+    return line.duration > 30 ? Math.min(time, line.duration - 15) : time;
+  }
+  // hls.js loaded the beginning first and Lampa then jumped to the saved second: 10.7 s on the TV. Now hls.js starts there.
+  function startInPlace() {
+    if (!window.Hls || !Hls.DefaultConfig || !Lampa.Player.playdata) return;
+    var normal = Hls.DefaultConfig.startPosition;
+    Object.defineProperty(Hls.DefaultConfig, 'startPosition', {enumerable: true, configurable: true, set: function (v) { normal = v; }, get: function () {
+      var work = Lampa.Player.playdata();
+      if (!work || !work.csKino || work.hls_type !== 'hlsjs') return normal;
+      return (work.csFrom = resumeAt(work)) || normal;
+    }});
+    // Lampa's own jump is then not needed; should hls.js have begun elsewhere, Lampa jumps as before.
+    ['loadedmetadata', 'loadeddata'].forEach(function (name) {
+      document.addEventListener(name, function (e) {
+        var work = Lampa.Player.playdata(), video = e.target;
+        if (!work || !work.csFrom || !work.timeline || !video || video.tagName !== 'VIDEO') return;
+        if (name === 'loadedmetadata') { work.timeline.continued = true; return; }
+        if (Math.abs(video.currentTime - work.csFrom) > 5) work.timeline.continued = false;
+        work.csFrom = 0;
+      }, true);
+    });
+  }
   function resume() {
     var saved = Lampa.Storage.get(RESUME_KEY, '{}') || {};
     if (!saved.movie || !(Date.now() - saved.at < 120000)) return;
@@ -3382,6 +3408,9 @@
         var flag = !x.s.russian && rankOf(x.s) === 0 ? UA_FLAG : '';
         return {title: x.s.title + flag, subtitle: availText(x.s), source: x.s.name, selected: !allMode && x.s === source};
       })));
+      // How many sites have answered, while they are being asked.
+      var answered = SOURCES.filter(function (s) { return avail[s.name] && avail[s.name].state !== 'wait'; }).length;
+      filter.render().find('.filter--sort span').text('Джерело' + (answered && answered < SOURCES.length ? ' · ' + answered + ' із ' + SOURCES.length : ''));
       var mine = avail[source.name];
       filter.chosen('sort', [allMode ? 'Усі' : source === PARLORATE ? $.trim(shortSite(source) + ' ' + parVoiceQuality(voices[voiceIndex])) : source.title + (mine && mine.quality ? ' · ' + mine.quality : '')]);
       function group(title, stype, list, current) {
@@ -3477,7 +3506,7 @@
             avail.animelib.first.probedVoices.indexOf(voice)>=0)rememberUHD(movie,voice.title,ANIMELIB,avail.animelib.first.id);
           item.subtitle = item.animeSubtitle();
           var el = nodes.eq(index);
-          if ($.trim(el.find('.selectbox-item__title').text()) === item.title)
+          if ($.trim(el.find('.selectbox-item__title').text()) === plainTitle(item))
             el.find('.selectbox-item__subtitle').text(item.subtitle);
           if (waiting.length) animeTimer = setTimeout(next, 220);
         });
@@ -3599,7 +3628,7 @@
           pick('Озвучка · сезон ' + S, rows.map(function (row) {
             var anime = row.entries.filter(function (e) { return e.src === ANIMELIB; })[0];
             function subtitle() { return row.entries.map(where).join(' · '); }
-            return {title: row.title + (row.entries.every(ruVoice) ? ' (рос.)' : ''), subtitle: subtitle(), animeVoice: anime && anime.voice, animeSubtitle: subtitle, selected: !!now && key(now.title) === row.key, row: row};
+            return {title: row.title + (row.entries.every(ruVoice) ? ' (рос.)' : UA_FLAG), subtitle: subtitle(), animeVoice: anime && anime.voice, animeSubtitle: subtitle, selected: !!now && key(now.title) === row.key, row: row};
           }), function (a) {
             useEntry(bestEntry(a.row));
           });
@@ -3629,7 +3658,7 @@
       var seasonNow = seasons.length ? (now ? 'Сезон ' + now.season : '') : titles[titleIndex] ? titleLabel(titles[titleIndex], titleIndex) : '';
       sb.toggleClass('hide', seasonItems.length < 2 && !movie.name).find('div').text(seasonNow.replace(/^Сезон /, '')).toggleClass('hide', !seasonNow);
       var voiceItems = [];
-      voices.forEach(function (v, i) { if (!seasons.length || !now || v.season === now.season) voiceItems.push({title: v.title, selected: i === voiceIndex, index: i}); });
+      voices.forEach(function (v, i) { if (!seasons.length || !now || v.season === now.season) voiceItems.push({title: v.title + (ruVoice({src: source, voice: v}) ? '' : UA_FLAG), selected: i === voiceIndex, index: i}); });
       vb.toggleClass('hide', !voices.length).find('div').text(now ? now.title : '').toggleClass('hide', !now);
       sb.off('hover:enter').on('hover:enter', function () {
         pick('Сезон', seasonItems, function (a) {
@@ -3646,20 +3675,23 @@
         else voiceItems.forEach(function (item) { item.subtitle = voiceQuality(voices[item.index]); });
         if (source === PARLORATE) updateVoices = function () { paintVoices(voiceItems); };
         pick('Озвучка', voiceItems, function (a) { filter.onSelect('filter', {stype: 'voice'}, a); });
-        if (source !== ANIMELIB && source !== PARLORATE) checkVoices(voiceItems);
+        if (source !== ANIMELIB && source !== PARLORATE) { paintVoices(voiceItems); checkVoices(voiceItems); }
       });
     };
 
     // The quality of every voice-over in the menu of one site, before it is chosen: known ones at once, the
     // rest read one by one while the menu is open.
+    function plainTitle(item) { return item.title.replace(UA_FLAG, ''); }
     function voiceQuality(v) {
       return source === PARLORATE ? parVoiceQuality(v) || 'якість невідома' : v.quality ? v.quality : v.asked ? 'якість невідома' : 'перевіряю';
     }
     function paintVoices(items) {
       var nodes = $('.selectbox-item');
+      var known = items.filter(function (item) { var v = voices[item.index]; return v && (v.quality || v.asked); }).length;
+      $('.selectbox__title').text('Озвучка' + (known < items.length ? ' · перевірено ' + known + ' із ' + items.length : ''));
       items.forEach(function (item, i) {
         var el = nodes.eq(i);
-        if ($.trim(el.find('.selectbox-item__title').text()) === item.title) el.find('.selectbox-item__subtitle').text(voiceQuality(voices[item.index]));
+        if ($.trim(el.find('.selectbox-item__title').text()) === plainTitle(item)) el.find('.selectbox-item__subtitle').text(voiceQuality(voices[item.index]));
       });
     }
     function checkVoices(items) {
@@ -3759,6 +3791,13 @@
             if (nodes.length && now && now.name === 'content' && _this.inActivity()) Lampa.Controller.collectionAppend(nodes);
           }, 0);
         }
+        // YummyAni's Aksor: what the helper must know of an episode is asked while its row is in focus (0.5 s off the start).
+        function warm(episode) {
+          clearTimeout(warmTimer);
+          if (episode.aksor) warmTimer = setTimeout(function () {
+            if (!destroyed && !Lampa.Player.opened()) getJson(HELPER + '/aksor/api/' + episode.aksor, function () {});
+          }, 500);
+        }
         function row(episode, index) {
           var e = info[episode.number - 1] || {};
           var date = e.air_date ? e.air_date.split('-').reverse().join('.') : '';
@@ -3775,7 +3814,7 @@
           }
           try { item.find('.cs-anitube__timeline').append(Lampa.Timeline.render(Lampa.Timeline.view(hash(episode.number)))); } catch (error) {}
           item.on('hover:enter', function () { _this.play(index); });
-          item.on('hover:focus', function (ev) { loadNearby(index); growAhead(index); last = ev.target; scroll.update($(ev.target), true); if(source===ANIMELIB)scheduleRows(); });
+          item.on('hover:focus', function (ev) { loadNearby(index); growAhead(index); warm(episode); last = ev.target; scroll.update($(ev.target), true); if(source===ANIMELIB)scheduleRows(); });
           scroll.append(item);
           return item;
         }
@@ -3796,7 +3835,7 @@
     // Lampa's own player, the voice-over as its playlist; each episode's stream is looked up when it is
     // played (online_mod does the same with url as a function). hls_type 'hlsjs': Lampa loads the stream
     // with hls.js in its page, since MOON's CDN answers only a real browser (the TV's own player gets 403).
-    var closeFrame, currentPlay=0, stopMeter, drawToken=0;
+    var closeFrame, currentPlay=0, stopMeter, drawToken=0, warmTimer;
     // Only a decoded frame can confirm the size of the current stream. A site's
     // menu can point two different quality labels at the same rendition.
     function meter(playlist,voice,src,requestId){
@@ -3880,9 +3919,17 @@
           call(url || '', error, qualities, native);
         });
       }
+      // Tells our helper which second of an Aksor episode comes first: it fetches that piece ahead.
+      function ahead(url, qualities, cell) {
+        var mark = '&t=' + Math.floor(resumeAt(cell));
+        function add(u) { return /\/aksor\/master\.m3u8\?/.test(u) && u.indexOf('&t=') < 0 ? u + mark : u; }
+        Object.keys(qualities || {}).forEach(function (k) { if (typeof qualities[k] === 'string') qualities[k] = add(qualities[k]); });
+        return add(url);
+      }
       var playlist = voice.episodes.map(function (episode) {
         var cell = {title: [name, episode.title === name ? '' : episode.title, label(voice)].filter(Boolean).join(' · ')};
         cell.hls_type = src.native ? 'native' : 'hlsjs';
+        cell.csKino = true;
         // On webOS Lampa starts every video twice, to read a torrent's sound tracks from the first go. Here a
         // stream is one voice-over with one track: an empty list of tracks saves the second start (6.3 → 3.1 s).
         cell.voiceovers = [];
@@ -3897,12 +3944,13 @@
         // Lampa keeps the watch progress under the same key online plugins use, and the rows show it.
         try { cell.timeline = Lampa.Timeline.view(hash(episode.number)); } catch (error) {}
         // An ASHDI episode (UAFlix) goes to the TV's own player: hls.js could not read it.
-        cell.url = function (call) { stream(episode, function (url, error, qualities, native) { cell.url = url; if (qualities) cell.quality = qualities; if(src===ANIMELIB)cell.hls_type=native?'native':'hlsjs';else if (native) cell.hls_type = 'native'; log('next ' + src.name + ' ' + cell.title); call(); }); };
+        cell.url = function (call) { stream(episode, function (url, error, qualities, native) { url = ahead(url, qualities, cell); cell.url = url; if (qualities) cell.quality = qualities; if(src===ANIMELIB)cell.hls_type=native?'native':'hlsjs';else if (native) cell.hls_type = 'native'; log('next ' + src.name + ' ' + cell.title); call(); }); };
         return cell;
       });
       stream(voice.episodes[index], function (url, error, qualities, native) {
         if(destroyed||voices[voiceIndex]!==voice||playRequest!==currentPlay)return;
         if (!url) return Lampa.Noty.show('Не вдалося отримати відео цієї серії' + (error ? ': ' + error : ''));
+        url = ahead(url, qualities, playlist[index]);
         playlist[index].url = url;
         if(src===ANIMELIB)playlist[index].hls_type=native?'native':'hlsjs';else if (native) playlist[index].hls_type = 'native';
         if (qualities) playlist[index].quality = qualities;
@@ -3954,7 +4002,12 @@
           Lampa.Controller.collectionSet(scroll.render(), files.render());
           Lampa.Controller.collectionFocus(last || false, scroll.render());
         },
-        up: function () { if (Navigator.canmove('up')) Navigator.move('up'); else { if(scanOthers)scanOthers(); Lampa.Controller.toggle('head'); } },
+        up: function () {
+          // From the first episode "up" goes to the voice-over, which is changed most, not to the button right above.
+          var top = scroll.render().find('.cs-anitube')[0], vb = filter.render().find('.filter--cs-voice')[0];
+          if (top && vb && last === top && $(top).hasClass('focus') && vb.offsetParent) return Navigator.focus(vb);
+          if (Navigator.canmove('up')) Navigator.move('up'); else { if(scanOthers)scanOthers(); Lampa.Controller.toggle('head'); }
+        },
         down: function () { Navigator.move('down'); },
         right: function () { if (Navigator.canmove('right')) Navigator.move('right'); else filter.show('Фільтр', 'filter'); },
         left: function () { if (Navigator.canmove('left')) Navigator.move('left'); else Lampa.Controller.toggle('menu'); },
@@ -4121,12 +4174,15 @@
     // hls.js may keep up to ten minutes of video ahead; the TV has 860 MB for everything and closes Lampa when
     // they run out.
     if (window.Hls && Hls.DefaultConfig) { Hls.DefaultConfig.maxMaxBufferLength = 120; Hls.DefaultConfig.backBufferLength = 30; }
+    // The TV may take over 2 s to show the first frame; hls.js then nudged the video by 0.1 s, and that seek cost 2 s more.
+    if (window.Hls && Hls.DefaultConfig) Hls.DefaultConfig.highBufferWatchdogPeriod = 5;
     // hls.js reports each hitch it has got over by itself ("details [bufferStalledError] fatal [false]") and
     // Lampa keeps the line on the screen for good. Gone once the video plays on; a fatal error stays.
     if (Lampa.PlayerVideo && Lampa.PlayerVideo.listener) Lampa.PlayerVideo.listener.follow('timeupdate', function () {
       var line = document.querySelector('.player-info__error');
       if (line && !/\bhide\b/.test(line.className) && /fatal \[false\]/.test(line.textContent)) $(line).addClass('hide').text('');
     });
+    startInPlace();
     resume();
   }
   if (window.appready) init();
