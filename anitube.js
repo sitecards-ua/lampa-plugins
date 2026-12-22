@@ -30,8 +30,8 @@
   // address our helper takes.
   var MOON = /^https:\/\/moonanime\.(?:art|net)\/iframe\/([A-Za-z0-9_-]+)/;
   var CHOICE_KEY = 'cs_anitube_choice';
-  // "Усі джерела": the season and the voice-over are chosen among all sites at once (stays on once picked).
-  var ALL_KEY = 'cs_anitube_all';
+  // "Усі джерела": the season and the voice-over are chosen among all sites at once. Every card opens so; one site
+  // picked in "Джерело" is kept (`one`) for that title only.
   // A plain box, not an SVG: Lampa's styles stretch an SVG over the whole menu row.
   var UA_FLAG = '<span style="display:inline-block;width:1.2em;height:.8em;margin-left:.5em;vertical-align:middle;border-radius:.1em;' +
     'background:linear-gradient(#0057b7 50%,#ffd700 50%)"></span>';
@@ -2972,7 +2972,7 @@
     if (ownCard) setTimeout(function () { if (ownInfo === undefined) { ownInfo = null; ownReady.splice(0).forEach(function (f) { f(); }); } }, 4000);
     var source = ANITUBE, titles = [], voices = [], titleIndex = 0, voiceIndex = 0, last = null, tmdb = {};
     var saved = object.csPick || movie.csUhdPick || (Lampa.Storage.get(CHOICE_KEY, '{}') || {})[movie.id] || {};
-    var avail = {}, destroyed = false, manualSearch = false, allMode = !!Lampa.Storage.get(ALL_KEY, false);
+    var avail = {}, destroyed = false, manualSearch = false, allMode = !saved.one;
 
     var scanOthers, scanTimer, refreshTimer, rowTimer, rowGeneration=0, rowBusy=false, rowScroll, rowVoice;
     function stopRows(){
@@ -3088,6 +3088,7 @@
       var all = Lampa.Storage.get(CHOICE_KEY, '{}') || {};
       saved = all[movie.id] = {source: source.name, title: titles[titleIndex] && String(titles[titleIndex].id), voice: voices[voiceIndex] && voices[voiceIndex].title,
         season: voices[voiceIndex] && voices[voiceIndex].season};
+      if (!allMode) saved.one = true;
       Lampa.Storage.set(CHOICE_KEY, all);
     }
 
@@ -3115,8 +3116,8 @@
       filter.onBack = function () { _this.start(); };
       filter.onSearch = function (value) { _this.look(source, value); };
       filter.onSelect = function (type, a, b) {
-        if (type === 'sort' && a.source === 'all') { allMode = true; Lampa.Storage.set(ALL_KEY, true); _this.buildFilter(); }
-        else if (type === 'sort') { allMode = false; Lampa.Storage.set(ALL_KEY, false); saved = {}; _this.look(SOURCES.filter(function (s) { return s.name === a.source; })[0] || source); }
+        if (type === 'sort' && a.source === 'all') { allMode = true; remember(); _this.buildFilter(); }
+        else if (type === 'sort') { allMode = false; saved = {}; _this.look(SOURCES.filter(function (s) { return s.name === a.source; })[0] || source); }
         if (type === 'filter') {
           if (a.stype === 'title') { titleIndex = b.index; voiceIndex = 0; saved.voice = ''; _this.loadVoices(); }
           if (a.stype === 'voice') { voiceIndex = b.index; remember(); _this.draw(); }
