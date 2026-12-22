@@ -1701,11 +1701,21 @@
         var m = /^#EXT-X-STREAM-INF:.*RESOLUTION=(\d+)x(\d+)/.exec(line), next = lines[i + 1];
         if (!m || !next || /^#/.test(next)) return;
         var height = Math.max(+m[2], Math.round(+m[1] * 9 / 16)), link = absolute(next, master);
+        link = inParts(link);
         qualities[qualityName(height)] = link;
         if (height > best) { best = height; url = link; }
       });
-      done(null, url || master, url ? qualities : null, TV_PLAYER.test(url || master));
+      url = url || inParts(master);
+      done(null, url, best ? qualities : null, TV_PLAYER.test(url) || url.indexOf(HELPER + '/hdvb/') === 0);
     });
+  }
+  // HDVB's server s30 crawls on the TV after the first megabyte; the helper inside Lampa 2 (since 1.1.33) takes its
+  // files in small pieces.
+  var hasParts = false;
+  request(HELPER + '/hdvb/s30', function (error, text) { hasParts = !error && text === 'ok'; });
+  function inParts(link) {
+    var m = hasParts && /^https:\/\/s30\.hdvbua\.pro(\/media\d*\/[A-Za-z0-9%._~\/-]+\.m3u8)$/.exec(link);
+    return m ? HELPER + '/hdvb/s30' + m[1] : link;
   }
   function absolute(link, base) {
     if (/^https?:\/\//.test(link)) return link;
