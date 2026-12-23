@@ -1912,7 +1912,7 @@
   // sites keep all seasons on one page with the year the show began; UASerials' "…-sezon-2" pages have their own.
   var OTHER_SHOW = 'інший серіал із такою самою назвою';
   function otherShow(item, text) {
-    if (!item.showYear || /-sezon-(?!1\b)\d/.test(item.id)) return false;
+    if (!item.showYear || item.season > 1 || /-sezon-(?!1\b)\d/.test(item.id)) return false;
     var year = +((/(?:\/year\/|class="year">\s*)(\d{4})/.exec(text) || [0, 0])[1]);
     return year > 1900 && Math.abs(year - item.showYear) > 1;
   }
@@ -1942,7 +1942,9 @@
         [].forEach.call(html(text).querySelectorAll('.short-cols'), function (item) {
           var a = item.querySelector('a.short-img[href]'), t = item.querySelector('.th-title'), o = item.querySelector('.th-title-oname');
           if (!a || !t || !/^https:\/\/uaserials\.my\/\d+-[^\/]+\.html$/.test(a.getAttribute('href'))) return;
-          out.push({title: (t.textContent || '').trim(), original: o ? (o.textContent || '').trim() : '', year: 0, season: 1, id: a.getAttribute('href')});
+          // The page without "(Сезон N)" holds all seasons; the others one each, and may stand first in the search.
+          var title = (t.textContent || '').trim();
+          out.push({title: title, original: o ? (o.textContent || '').trim() : '', year: 0, season: seasonOf(title), id: a.getAttribute('href')});
         });
         done(null, out);
       });
