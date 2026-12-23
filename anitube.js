@@ -2537,6 +2537,49 @@
       }, true);
     });
   }
+  // Black box for a Lampa that vanishes in the middle of a video, also while the PC is off: the TV notes every
+  // 10 s what is playing and wipes the note on any normal end. A note found at the start is a break-off; the
+  // PC's black box collects the list (blackbox-player.js) when it is on.
+  function crashNote() {
+    var NOTE = 'cs_playing_now', LIST = 'cs_broke_off', store = window.localStorage, noted = false, memory = [];
+    // Free MB, the last minute; a helper without /memory simply leaves the list empty.
+    function measure() {
+      var x = new XMLHttpRequest();
+      x.open('GET', HELPER + '/memory');
+      x.timeout = 5000;
+      x.onload = function () { if (x.status === 200 && +x.responseText) memory = memory.concat(+x.responseText).slice(-6); };
+      x.send();
+    }
+    function wipe() { if (noted) { noted = false; try { store.removeItem(NOTE); } catch (e) {} } }
+    try {
+      var old = JSON.parse(store.getItem(NOTE) || 'null');
+      if (old && old.at) {
+        var list = JSON.parse(store.getItem(LIST) || '[]');
+        old.found = Date.now();
+        store.setItem(LIST, JSON.stringify(list.concat(old).slice(-20)));
+        log('broke off: ' + JSON.stringify(old));
+      }
+      store.removeItem(NOTE);
+    } catch (e) {}
+    setInterval(function () {
+      var video = document.querySelector('.player video'), work = Lampa.Player.opened && Lampa.Player.opened() && Lampa.Player.playdata();
+      var par = document.querySelector('#cs-parlorate iframe');
+      if (par) {
+        try { video = par.contentWindow.document.querySelector('.video-js video'); } catch (e) { video = null; }
+        work = {title: 'Parlorate', hls_type: 'hlsjs'};
+      }
+      if (!video || !work || video.paused || video.ended || document.hidden || !(video.currentTime > 0)) { memory = []; return wipe(); }
+      noted = true;
+      measure();
+      try {
+        store.setItem(NOTE, JSON.stringify({at: Date.now(), title: String(work.title || '').slice(0, 120), position: Math.round(video.currentTime),
+          height: video.videoHeight || 0, engine: work.hls_type === 'hlsjs' ? 'hlsjs' : 'native', memory: memory, test: !!window.__csTest}));
+      } catch (e) {}
+    }, 10000);
+    window.addEventListener('pagehide', wipe);
+    document.addEventListener('visibilitychange', function () { if (document.hidden) wipe(); });
+    if (Lampa.Player && Lampa.Player.listener) Lampa.Player.listener.follow('destroy', wipe);
+  }
   function resume() {
     var saved = Lampa.Storage.get(RESUME_KEY, '{}') || {};
     if (!saved.movie || !(Date.now() - saved.at < 120000)) return;
@@ -4290,13 +4333,16 @@
     Lampa.Component.add('cs_anitube', component);
     Lampa.Listener.follow('full', addButton);
     addUHD();
+    if (window.addEventListener) crashNote();
     log('loaded native-animelib-v1');
     // hls.js may keep up to ten minutes of video ahead; the TV has 860 MB for everything and closes Lampa when
     // they run out.
     // Lampa loads hls.js after its plugins, so it is waited for (until 22.12.2026 none of this took effect).
     (function hlsReady(tries) {
       if (!window.Hls || !Hls.DefaultConfig) { if (tries) setTimeout(function () { hlsReady(tries - 1); }, 300); return; }
-      Hls.DefaultConfig.maxMaxBufferLength = 120; Hls.DefaultConfig.backBufferLength = 30;
+      // 23.12.2026: with 30-60 s ahead and 30 s behind, Unimay 1440p grew to 216 MB after 20 minutes and Lampa was gone.
+      Hls.DefaultConfig.maxBufferLength = 15; Hls.DefaultConfig.maxBufferSize = 20000000;
+      Hls.DefaultConfig.maxMaxBufferLength = 40; Hls.DefaultConfig.backBufferLength = 10;
       // The TV may take over 2 s to show the first frame; hls.js then nudged the video by 0.1 s, and that seek cost 2 s more.
       Hls.DefaultConfig.highBufferWatchdogPeriod = 5;
       startInPlace();
