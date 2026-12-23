@@ -118,6 +118,17 @@
     });
   }
   function bySubs(a, b) { return a.subs - b.subs; }
+  // What a title opens with when nothing is remembered: the earliest season (sites list voice-overs in any
+  // order: "Доктор Хто" opened at season 9), there a voice-over with its first episode, not subtitles.
+  function firstVoice(list) {
+    var best = 0, top = null;
+    list.forEach(function (v, i) {
+      var whole = !v.episodes || v.episodes.some(function (e) { return e.number === 1; });
+      var rank = (v.season || (v.season === 0 ? 1000 : 1)) * 4 + (v.subs ? 2 : 0) + (whole ? 0 : 1);
+      if (top === null || rank < top) { top = rank; best = i; }
+    });
+    return list.some(function (v) { return v.season > 1; }) ? best : 0;
+  }
   function attr(el, name) { return el.getAttribute(name) || ''; }
 
   // Kodik (the player of AnimeLib and YummyAnime), the way online_mod reads it: the episode's page carries
@@ -2172,9 +2183,46 @@
       request(item.id, read);
     },
     queries: function (n) { return [n.uk]; },
-    // MP4: no qualities to offer.
-    stream: function (episode, done) { done(episode.file ? null : 'немає відео', episode.file, null); }
+    // One MP4, no qualities to offer; a check reads its picture size from the file's first kilobyte.
+    stream: function (episode, done, checking) {
+      if (!checking || !episode.file) return done(episode.file ? null : 'немає відео', episode.file, null);
+      mp4Quality(episode.file, function (label) {
+        var q = {};
+        if (label) q[label] = episode.file;
+        done(null, episode.file, q);
+      });
+    }
   };
+  // The picture size in the first track's header (tkhd): width and height are its last eight bytes.
+  function mp4Size(bytes) {
+    var s = String.fromCharCode.apply(null, bytes), i = s.indexOf('tkhd');
+    while (i >= 4) {
+      var end = i - 4 + (bytes[i - 2] << 8 | bytes[i - 1]);
+      if (end > bytes.length) return null;
+      var w = bytes[end - 8] << 8 | bytes[end - 7], h = bytes[end - 4] << 8 | bytes[end - 3];
+      if (w && h) return {w: w, h: h};
+      i = s.indexOf('tkhd', i + 4);
+    }
+    return null;
+  }
+  // By the width too: a wide film of 1920×800 is 1080p.
+  function sizeLabel(z) {
+    var h = z.w / z.h < 1.5 ? z.h : Math.max(z.h, Math.round(z.w * 9 / 16));
+    return qualityName(h > 330 && h < 400 ? 360 : h);
+  }
+  function mp4Quality(url, done) {
+    var x = new XMLHttpRequest(), over = false;
+    function finish(label) { if (!over) { over = true; done(label); } }
+    x.open('GET', url);
+    x.responseType = 'arraybuffer';
+    x.timeout = 5000;
+    x.setRequestHeader('Range', 'bytes=0-1023');
+    // A server without ranges would send the whole film.
+    x.onreadystatechange = function () { if (x.readyState === 2 && x.status !== 206) { finish(''); x.abort(); } };
+    x.onload = function () { var z = x.status === 206 && x.response && mp4Size(new Uint8Array(x.response)); finish(z ? sizeLabel(z) : ''); };
+    x.onerror = x.ontimeout = function () { finish(''); };
+    x.send();
+  }
   // UFDub (ufdub.com, a Ukrainian dubbing studio: Asian animation, anime, dorama): a DLE site; the title page's
   // player (video.ufdub.com) lists its episodes as [name, 'mp4', address] per tab, each address leading to an
   // MP4. A tab other than the main one ("Основа") is shown as its own voice-over.
@@ -3494,6 +3542,7 @@
           voiceIndex = n;
           found = !saved.season || v.season === saved.season;
         });
+        if (!saved.voice) voiceIndex = firstVoice(voices);
         _this.buildFilter();
         if (error) return _this.empty(source.title + ': ' + error);
         if (!voices.length) return _this.empty('Тут немає плеєра, який грає на цьому ТВ');
