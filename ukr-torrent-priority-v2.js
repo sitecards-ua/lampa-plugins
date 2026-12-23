@@ -21,11 +21,17 @@
     return /(?:^|[\s[(|/+,.\-])(?:ukr|українська\s+озвучка|укр\.?\s+дубляж)(?=$|[\s\])|/+,.\-])/i.test(audioTags);
   }
 
+  // 23.12.2026: із 10 роздач, що є тільки на NNM-Club, за 15–20 с почали грати 2 (Kinozal: 5 із 6).
+  function onlyNnm(item) {
+    var trackers = String(item && item.Tracker || '').toLowerCase().split(/\s*,\s*/).filter(Boolean);
+    return trackers.length > 0 && trackers.every(function (name) { return /^nnm-?club/.test(name); });
+  }
+
   function ukrFirst(list) {
-    var ukrainian = [];
-    var others = [];
-    list.forEach(function (item) { (hasUkrAudio(item) ? ukrainian : others).push(item); });
-    ukrainian.concat(others).forEach(function (item, index) { list[index] = item; });
+    // Українські, решта; у кожній групі роздачі лише з NNM-Club останні.
+    var groups = [[], [], [], []];
+    list.forEach(function (item) { groups[(hasUkrAudio(item) ? 0 : 2) + (onlyNnm(item) ? 1 : 0)].push(item); });
+    [].concat.apply([], groups).forEach(function (item, index) { list[index] = item; });
     return list;
   }
 
