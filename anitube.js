@@ -393,6 +393,7 @@
         var page = data && data.videoUrl || '';
         if (!episode.ashdi) return moonVariants(moonPage(page), done);
         if (!/^https?:\/\/ashdi\.vip\/vod\/\d+\/?(?:\?|$)/i.test(page)) return done('AnimeON не дав посилання ASHDI');
+        done = withDub(page, done);
         ashdiPlaylist(page, function (error, master) {
           if (error) return done(error);
           if (typeof master !== 'string' || !/^https?:\/\/ashdi\.vip\/[^\s]+\.m3u8(?:\?|$)/i.test(master))
@@ -1658,6 +1659,25 @@
   // ASHDI's https certificate (SSL.com 2022) is unknown to this 2018 TV, but ASHDI serves its player
   // pages, playlists and segments over plain http too (19.12.2026): everything goes there by http.
   function ashdiHttp(address) { return String(address).replace(/^https:\/\//, 'http://'); }
+  // 10GU's 4K picture with another studio's sound, joined by the helper on the TV. Only pairs whose timing
+  // was measured over the whole episode are listed there; an older helper has no list, and nothing changes.
+  var DUB_TMDB = 95479, dubs = {};
+  // The helper may still be starting with Lampa: ask again a few times.
+  (function list(left) {
+    request(HELPER + '/dub/list', function (error, text) {
+      if (error) { if (left) setTimeout(function () { list(left - 1); }, 4000); return; }
+      try { JSON.parse(text).forEach(function (id) { dubs[id] = true; }); } catch (e) {}
+    });
+  }(4));
+  function withDub(address, done) {
+    var id = (/^https?:\/\/ashdi\.vip\/vod\/(\d+)/.exec(address) || [])[1];
+    if (!dubs[id]) return done;
+    return function (error, url, qualities, native) {
+      if (error || !qualities || qualities['4K']) return done(error, url, qualities, native);
+      qualities['4K'] = HELPER + '/dub/' + id + '/index.m3u8';
+      done(null, qualities['4K'], qualities, true);
+    };
+  }
   // The Playerjs playlist of an ASHDI player page: a JSON list (series) or one address (film).
   function ashdiPlaylist(address, done) {
     request(ashdiHttp(address).split('?')[0], function (error, page) {
@@ -1684,6 +1704,7 @@
     });
   }
   function ashdiStream(address, done) {
+    done = withDub(address, done);
     var s = /[?&]season=(\d+)/.exec(address), e = /[?&]episode=(\d+)/.exec(address);
     ashdiPlaylist(address, function (error, list) {
       if (error) return done(error);
@@ -2311,7 +2332,7 @@
   // Lampa matches parseInt(menu key) against the global 1080 default before play.
   // Keep numeric labels for probes, and scope the override to these specific streams.
   function highMenu(src, voice, url, q) {
-    var top = src === UNIMAY ? (q && q['2560×1068'] ? '2560×1068' : '1440p') : (src === ANIMEON || src === MIKAI) && voice.title === '10GU' ? '4K' : '';
+    var top = src === UNIMAY ? (q && q['2560×1068'] ? '2560×1068' : '1440p') : (src === ANIMEON || src === MIKAI) && voice.title === '10GU' || q && /\/dub\/\d+\/index\.m3u8$/.test(q['4K']) ? '4K' : '';
     if (!top || !url || !q || q[top] !== url) return q;
     var menu = {};
     menu[top] = url;
@@ -3281,6 +3302,7 @@
               if (error) { failed++; lastError = String(error).slice(0, 40); }
               if (!label) return voice(k + 1);
               if(src===ANIMELIB)list[k].quality=label;
+              else if(src!==PARLORATE&&!better){list[k].quality=label;list[k].asked=true;}
               if(label==='4K' && !better)rememberUHD(movie,list[k].title,src,first.id);
               done(yes(label));
             });
@@ -3612,8 +3634,45 @@
         });
         return rows;
       }
+      // A voice-over's own quality once read. Until then its site's one, but not 4K: on AnimeON and the like
+      // that is one studio's picture, and the menu must not promise it for the others.
+      function entryQuality(e) {
+        if (e.src === PARLORATE) return parVoiceQuality(e.voice);
+        if (e.src === ANIMELIB && animeLabel(e.voice, true)) return animeLabel(e.voice, true);
+        if (e.voice.checking) return '…';
+        if (e.voice.quality || e.voice.asked) return e.voice.quality || '';
+        var q = avail[e.src.name].quality;
+        return q === '4K' ? '…' : q;
+      }
+      // Reads the first episode's quality of the Ukrainian voice-overs on screen, one at a time.
+      where.check = checkEntries;
+      function checkEntries(rows, paint) {
+        var generation = animeMenu;
+        (function next() {
+          if (destroyed || generation !== animeMenu) return;
+          if (document.hidden || Lampa.Player.opened() || Date.now() - parLastKey < 600) return setTimeout(next, 700);
+          var nodes = $('.selectbox-item'), found;
+          rows.forEach(function (row, i) {
+            if (found || !nodes[i]) return;
+            var rect = nodes[i].getBoundingClientRect();
+            if (rect.bottom <= 0 || rect.top >= window.innerHeight) return;
+            found = row.entries.filter(function (e) {
+              return !e.src.russian && e.src !== PARLORATE && !e.voice.asked && !e.voice.quality && e.voice.episodes && e.voice.episodes[0];
+            })[0];
+          });
+          if (!found) return setTimeout(next, 900);
+          found.voice.checking = true;
+          qualityOf(found.src, found.voice.episodes[0], function (label) {
+            found.voice.checking = false; found.voice.asked = true;
+            if (label) found.voice.quality = label;
+            if (destroyed || generation !== animeMenu) return;
+            paint();
+            setTimeout(next, 150);
+          });
+        }());
+      }
       function where(e) {
-        var qq = e.src === PARLORATE ? parVoiceQuality(e.voice) : e.src === ANIMELIB && animeLabel(e.voice, true) || e.voice.quality || avail[e.src.name].quality;
+        var qq = entryQuality(e);
         return shortSite(e.src) + (qq ? ' ' + qq : '') + (e.src === ANIMELIB ? animeWhy(e.voice) : '');
       }
       function collect(n, done) { gather(n, done); }
@@ -3622,8 +3681,8 @@
       function bestEntry(row) {
         var best = row.entries[0], top = -9;
         row.entries.forEach(function (e) {
-          var q = e.src === PARLORATE ? parVoiceQuality(e.voice) : e.src === ANIMELIB && animeLabel(e.voice, true) || e.voice.quality || avail[e.src.name].quality;
-          var r = q === '—' ? -1 : qualityRank(q);
+          var q = entryQuality(e);
+          var r = q === '—' ? -1 : q === '…' && e.src !== ANIMELIB ? 900 : qualityRank(q);
           if (r > top) { top = r; best = e; }
         });
         return best;
@@ -3658,6 +3717,7 @@
           }), function (a) {
             useEntry(bestEntry(a.row));
           });
+          checkEntries(rows, updateVoices);
         });
       });
       this.siteButton(S, now, collect, key, studios, where);
@@ -3672,6 +3732,11 @@
             return {title: e.src.title, subtitle: subtitle(), animeVoice: e.src === ANIMELIB ? e.voice : null,
               animeSubtitle: subtitle, selected: e.src === source, entry: e};
           }), function (b) { useEntry(b.entry); });
+          where.check(row.entries.map(function (e) { return {entries: [e]}; }), function () {
+            $('.selectbox-item').each(function (i) {
+              if (row.entries[i] && row.entries[i].src !== ANIMELIB) $(this).find('.selectbox-item__subtitle').text(where(row.entries[i]).replace(shortSite(row.entries[i].src), '').trim() || 'якість невідома');
+            });
+          });
         });
       });
     };
@@ -3824,7 +3889,8 @@
             if (!destroyed && !Lampa.Player.opened()) getJson(HELPER + '/aksor/api/' + episode.aksor, function () {});
           }, 500);
         }
-        var separate10GU = (source === ANIMEON || source === MIKAI) && voice.title === '10GU';
+        var separate10GU = (source === ANIMEON || source === MIKAI) && voice.title === '10GU' ||
+          +movie.id === DUB_TMDB && source !== ANIMELIB && source !== UNIMAY && source !== PARLORATE;
         function row(episode, index) {
           var e = info[episode.number - 1] || {};
           // Unimay already returned each episode's variants. No network probes.
@@ -3983,9 +4049,10 @@
         cell.error = function (work, play) {
           var video = Lampa.PlayerVideo.video(), address = video && video.src || work.url;
           var q = work.quality, top = src === UNIMAY ? (q && q['2560×1068'] ? '2560×1068' : '1440p') : '4K';
-          if (q && q[top] && q['Full HD 1080p'] && (address === q[top] || (/^blob:/.test(address) && work.url === q[top]))) {
+          var lower = q && (q['Full HD 1080p'] || q['HD 720p'] || q['SD 480p']);
+          if (q && q[top] && lower && (address === q[top] || (/^blob:/.test(address) && work.url === q[top]))) {
             delete q[top];
-            work.url = q['Full HD 1080p'];
+            work.url = lower;
             play(work.url);
             return;
           }
