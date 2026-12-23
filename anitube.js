@@ -1514,6 +1514,7 @@
     voices: function (item, done) {
       request(item.id, function (error, page) {
         if (error) return done(error);
+        if (otherShow(item, page)) return done(OTHER_SHOW);
         var doc = html(page), seasons = [];
         [].forEach.call(doc.querySelectorAll('.all-sez a[href*="/sezon-"]'), function (a) {
           var n = +(/sezon-(\d+)/.exec(a.getAttribute('href')) || [0, 0])[1];
@@ -1887,19 +1888,28 @@
           if (!a || !/^https:\/\/eneyida\.tv\/\d+-[^\/]+\.html$/.test(a.getAttribute('href'))) return;
           // "2022 • From"
           var parts = (sub ? sub.textContent : '').split('•'), title = (a.textContent || '').trim();
-          out.push({title: title, original: (parts[1] || '').trim(), year: +((/(\d{4})/.exec(parts[0] || '') || [0, 0])[1]), season: 1, id: a.getAttribute('href')});
+          out.push({title: title, original: (parts[1] || '').trim(), year: +((/(\d{4})/.exec(parts[0] || '') || [0, 0])[1]), season: 1, whole: true, id: a.getAttribute('href')});
         });
         done(null, out);
       }, 'do=search&subaction=search&story=' + encodeURIComponent(query));
     },
-    voices: function (item, done) { hdvbVoices(item.id, 'Eneyida', done); },
+    voices: function (item, done) { hdvbVoices(item, 'Eneyida', done); },
     queries: function (n) { return [n.uk, n.en, n.original]; },
     stream: function (episode, done) { hlsVariants(episode.file, done); }
   };
+  // One name, two shows: the anime One Piece (1999) and Netflix's (2023), Doctor Who (2005) and (2023). These
+  // sites keep all seasons on one page with the year the show began; UASerials' "…-sezon-2" pages have their own.
+  var OTHER_SHOW = 'інший серіал із такою самою назвою';
+  function otherShow(item, text) {
+    if (!item.showYear || /-sezon-(?!1\b)\d/.test(item.id)) return false;
+    var year = +((/(?:\/year\/|class="year">\s*)(\d{4})/.exec(text) || [0, 0])[1]);
+    return year > 1900 && Math.abs(year - item.showYear) > 1;
+  }
   // A title page with an HDVB player (Eneyida, UASerials): the player's Playerjs playlist. Series have
   // /embed/ or /embd/, films /vid/; the page's trailer is HDVB too (/trailer/, or /vid/…?tr=1) and is not taken.
-  function hdvbVoices(page, name, done) {
-    request(page, function (error, text) {
+  function hdvbVoices(item, name, done) {
+    request(item.id, function (error, text) {
+      if (!error && otherShow(item, text)) return done(OTHER_SHOW);
       var embed = !error && /<iframe[^>]+?(?:data-)?src="(https:\/\/hdvbua\.pro\/(?:embed|embd|vid)\/(?![^"]*[?&;]tr=1)[^"]+)"/.exec(text);
       if (error || !embed) return done(error || 'на сторінці немає плеєра HDVB');
       request(embed[1].replace(/&amp;/g, '&'), function (error, player) {
@@ -1926,7 +1936,7 @@
         done(null, out);
       });
     },
-    voices: function (item, done) { hdvbVoices(item.id, 'UASerials', done); },
+    voices: function (item, done) { hdvbVoices(item, 'UASerials', done); },
     queries: function (n) { return [n.uk, n.en, n.original]; },
     stream: function (episode, done) { hlsVariants(episode.file, done); }
   };
@@ -2322,7 +2332,7 @@
     var same = [result.title, result.original].concat(result.alt || []).some(function (r) { return names.some(function (n) { return sameName(r, n); }); });
     var year = +String(movie.release_date || movie.first_air_date || '').slice(0, 4);
     if (!same || !year || !result.year) return same;
-    return movie.name ? result.year >= year - 1 : Math.abs(result.year - year) <= 1;
+    return movie.name ? result.year >= year - 1 && (!result.whole || result.year <= year + 1) : Math.abs(result.year - year) <= 1;
   }
 
   // The best quality a voice-over has, read from its first episode's stream (the qualities a source gives).
@@ -3183,7 +3193,7 @@
         if (type === 'sort' && a.source === 'all') { allMode = true; remember(); _this.buildFilter(); }
         else if (type === 'sort') { allMode = false; saved = {}; _this.look(SOURCES.filter(function (s) { return s.name === a.source; })[0] || source); }
         if (type === 'filter') {
-          if (a.stype === 'title') { titleIndex = b.index; voiceIndex = 0; saved.voice = ''; _this.loadVoices(); }
+          if (a.stype === 'title') { titleIndex = b.index; titles.auto = false; voiceIndex = 0; saved.voice = ''; _this.loadVoices(); }
           if (a.stype === 'voice') { voiceIndex = b.index; remember(); _this.draw(); }
           // Another season keeps the voice-over when that season has it.
           if (a.stype === 'season') {
@@ -3312,7 +3322,7 @@
     function probe(src, first, sure, ready, done) {
       src.voices(first, function (error, list) {
         if (list) list = list.filter(function (v) { return v.episodes ? v.episodes.length : !!v.load; });
-        if (error || !list || !list.length) return done({state: error ? 'error' : 'none', error: error});
+        if (error || !list || !list.length) return done({state: error === OTHER_SHOW ? 'no' : error ? 'error' : 'none', error: error});
         // The seasons the site has: those its voice-overs carry (all seasons under one title) or those of
         // its titles (a title per season).
         var seasons = [];
@@ -3405,6 +3415,8 @@
             log(src.name + ' "' + queries.join('" "') + '": ' + all.length + ' results' + (failed ? ', ' + failed : ''));
             all.forEach(function (t, i) {
               t.order = i;
+              // The viewer's own search is not second-guessed.
+              t.showYear = !query && movie.name ? parseInt(movie.first_air_date, 10) || 0 : 0;
               t.exact = [t.title, t.original].concat(t.alt || []).some(function (r) { return r && n.all.some(function (x) { return plain(r) === plain(x); }); });
             });
             return done(all, query ? [] : all.filter(function (t) { return matches(t, movie, n.all); }), failed);
@@ -3440,6 +3452,8 @@
       titleIndex = index === undefined ? 0 : titles.indexOf(list[index]);
       if (index === undefined) titles.forEach(function (t, n) { if (String(t.id) === saved.title) titleIndex = n; });
       log(source.name + ' title ' + titles[titleIndex].title);
+      titles.forEach(function (t) { t.dead = false; });
+      titles.auto = index === undefined;
       this.loadVoices();
     };
 
@@ -3462,6 +3476,16 @@
       var title = titles[titleIndex], requested = source;
       function loaded(error, list) {
         if (destroyed || requested !== source || title !== titles[titleIndex]) return;
+        // The page picked by itself is dead (Eneyida: a film of "Клинок" came before the series): the next one
+        // of the same season is opened, as the check of the sites does. A page the viewer chose stays.
+        if (titles.auto && (error || !list || !list.length)) {
+          title.dead = true;
+          for (var k = 0; k < titles.length; k++) if (!titles[k].dead && titles[k].season === title.season) {
+            titleIndex = k;
+            log(source.name + ' next title ' + titles[k].title);
+            return _this.loadVoices();
+          }
+        }
         voices = list || [];
         voiceIndex = 0;
         var found = false;
