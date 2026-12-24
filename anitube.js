@@ -2019,7 +2019,10 @@
         if (error) return done(error === 'HTTP 404' ? 'відео прибрали з сайту' : error);
         var file = /\bfile:\s*'(\[[\s\S]*?\])'/.exec(player) || /\bfile:\s*"([^"]+)"/.exec(player);
         if (!file) return done('HDVB не дав відео');
-        done(null, playerjsVoices(file[1], name));
+        // "Переклад: багатоголосий закадровий | 2+2" on UASerials' page: with one voice-over it is the very one.
+        var dub = /<span>Переклад:<\/span>\s*<span[^>]*>([^<]{3,90})</.exec(text), list = playerjsVoices(file[1], name);
+        if (dub && list.length === 1) list[0].dub = dub[1].replace('дубряж', 'дубляж').replace(/\s*\|\s*/g, ', ').trim();
+        done(null, list);
       });
     });
   }

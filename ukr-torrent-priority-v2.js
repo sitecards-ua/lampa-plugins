@@ -8,12 +8,15 @@
 
   function hasUkrAudio(item) {
     if (!item) return false;
+    // Спершу самі доріжки: у languages бувають і мови субтитрів.
+    var streams = Array.isArray(item.ffprobe) ? item.ffprobe : item.ffprobe && item.ffprobe.streams;
+    var audio = Array.isArray(streams) ? streams.filter(function (track) { return track && track.codec_type === 'audio'; }) : [];
+    var named = audio.filter(function (track) { return track.tags && track.tags.language && track.tags.language !== 'und'; });
+    if (named.some(function (track) { return isUkr(track.tags.language); })) return true;
+    if (named.length && named.length === audio.length) return false;
     var languages = Array.isArray(item.languages) ? item.languages.filter(Boolean) : [];
     if (languages.length) return languages.some(isUkr);
-    var streams = item.ffprobe && item.ffprobe.streams;
-    var audio = Array.isArray(streams) ? streams.filter(function (track) { return track.codec_type === 'audio'; }) : [];
-    if (audio.some(function (track) { return isUkr(track.tags && track.tags.language); })) return true;
-    if (audio.some(function (track) { return track.tags && track.tags.language && track.tags.language !== 'und'; })) return false;
+    if (named.length) return false;
     var title = String(item.Title || '');
     var release = title.search(/\b(?:web[ -]?(?:dl|rip)|blu[ -]?ray|bdrip|hdtv|[247]?[0-9]{3}p|4k|h[ .]?26[45]|hevc)\b/i);
     if (release < 0) return false;

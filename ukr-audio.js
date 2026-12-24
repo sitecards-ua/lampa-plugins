@@ -91,13 +91,14 @@
   // webOS: системний плеєр, стартуючи (довге передзавантаження торента), може повернути першу доріжку —
   // позначка в меню лишається, а звучить інша (19.12, «Доктор Стрендж» 4K: стояла ukr, грала rus).
   // Після старту відео ~30 с перевіряємо (раз на секунду, лише читання позначок) і, якщо доріжку скинуто,
-  // вмикаємо знову так само, як меню Lampa (track.enabled = true → selectTrack системного плеєра), з
-  // мікроперемоткою. Перемкнув людина доріжку сама (у списку Lampa «вибрано» стоїть на іншій) — більше не
+  // вмикаємо знову так само, як меню Lampa (track.enabled = true → selectTrack системного плеєра), без
+  // перемотки й лише коли відео вже йде 2 с: перемикання зі стрибком на 0:00 повісило плеєр ТВ (24.12,
+  // «Легенда про Аанґа» 4K, двічі з двох; дані на приставці були). Перемкнув людина доріжку сама (у списку Lampa «вибрано» стоїть на іншій) — більше не
   // втручаємося.
   var keepTimer = null;
   function keep(list, idx) {
     clearInterval(keepTimer);
-    var mine = list[idx], checks = 0, fixes = 0, until = Date.now() + 600000;
+    var mine = list[idx], checks = 0, fixes = 0, until = Date.now() + 600000, from = -1, last = -1;
     var real = typeof mine.index === 'number' && mine.index >= 0 ? mine.index : idx;   // номер у самому відео
     function userPicked() {
       if (mine.selected === false) return true;
@@ -108,12 +109,15 @@
       var v = document.querySelector('video'), a = v && v.audioTracks;
       if (!v || fixes >= 3 || Date.now() > until || userPicked()) { clearInterval(keepTimer); return; }
       if (v.paused && v.currentTime === 0) return;                                  // ще не стартувало
+      var now = v.currentTime;
+      if (from < 0 || now < last || now - last > 4) from = now;                       // старт або перемотка
+      last = now;
+      if (v.seeking || v.readyState < 3 || now - from < 2) return;
       if (++checks > 30) { clearInterval(keepTimer); return; }
       if (!a || !a[real] || a[real].enabled) return;
       fixes++;
       try { mine.enabled = true; } catch (e) {}
       for (var j = 0; j < a.length; j++) { try { a[j].enabled = j === real; } catch (e) {} }
-      try { v.currentTime = Math.max(0, v.currentTime - 0.3); } catch (e) {}
       log('плеєр скинув доріжку — вмикаю знову', real + 1);
     }, 1000);
   }
