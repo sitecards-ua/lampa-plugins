@@ -3732,6 +3732,48 @@
       saved = {source: e.src.name, title: String(e.title.id), voice: e.voice.title, season: e.voice.season};
       _this.useTitles(avail[e.src.name].titles);
     }
+    // The phone app (lampa2/phone.js) asks this screen what it has found and starts a chosen voice-over.
+    // Nothing here runs for a card opened with the remote.
+    var phoneStart = null;
+    function phonePlay() {
+      var want = phoneStart, voice = voices[voiceIndex];
+      if (!want || !voice || !voice.episodes || !voice.episodes.length) return;
+      phoneStart = null;
+      if (want.voice && voice.title !== want.voice || want.source && source.name !== want.source) return want.done('voice');
+      var at = movie.name ? -1 : 0;
+      voice.episodes.forEach(function (ep, i) { if (movie.name && +ep.number === +want.episode) at = i; });
+      if (at < 0) return want.done('episode');
+      want.done('');
+      _this.play(at);
+    }
+    if (object.csPhone) setTimeout(function () {
+      if (destroyed) return;
+      object.csPhone({
+        alive: function () { return !destroyed; },
+        progress: function () {
+          var done = SOURCES.filter(function (s) { return avail[s.name] && avail[s.name].state !== 'wait'; }).length;
+          return {done: done, all: SOURCES.length};
+        },
+        seasons: allSeasons,
+        list: function (S, done) {
+          gather(S, function (entries) {
+            done(entries.map(function (e) {
+              var site = avail[e.src.name].quality;
+              return {entry: e, title: e.voice.title, site: e.src.title, source: e.src.name, russian: !!ruVoice(e), subs: !!e.voice.subs,
+                quality: e.voice.quality || (e.voice.asked || site === '4K' ? '' : site || ''), checked: !!(e.voice.quality || e.voice.asked),
+                episodes: (e.voice.episodes || []).map(function (ep) { return ep.number; })};
+            }));
+          });
+        },
+        quality: function (e, done) {
+          if (!e.voice.episodes || !e.voice.episodes[0]) return done('');
+          qualityOf(e.src, e.voice.episodes[0], function (label) { e.voice.asked = true; if (label) e.voice.quality = label; done(label || ''); });
+        },
+        now: function () { return {source: source.name, voice: voices[voiceIndex] && voices[voiceIndex].title || '', season: season()}; },
+        // entry: one from list(); without it the voice-over remembered for this card is started, and only that one.
+        start: function (entry, want) { phoneStart = want; if (entry) useEntry(entry); else phonePlay(); }
+      });
+    }, 0);
     this.allButtons = function (sb, vb, now) {
       var S = now && now.season || (titles[titleIndex] ? titles[titleIndex].season || 1 : 1), list = allSeasons();
       sb.toggleClass('hide', !movie.name).find('div').text(String(S)).removeClass('hide');
@@ -4046,6 +4088,7 @@
         }
         grow(40);
         _this.loading(false);
+        if (phoneStart) phonePlay();
         if(source===ANIMELIB)startRows(voice);
         if (source === PARLORATE) { queuePar(voice.episodes[0]); queueAllPar(voices); }
         if (source !== PARLORATE && voice.quality === undefined) {
@@ -4160,6 +4203,7 @@
         var cell = {title: [name, episode.title === name ? '' : episode.title, label(voice)].filter(Boolean).join(' · ')};
         cell.hls_type = src.native ? 'native' : 'hlsjs';
         cell.csKino = true;
+        cell.csEpisode = {season: movie.name ? season() : 0, number: movie.name ? episode.number : 0, voice: voice.title, source: src.name};
         // On webOS Lampa starts every video twice, to read a torrent's sound tracks from the first go. Here a
         // stream is one voice-over with one track: an empty list of tracks saves the second start (6.3 → 3.1 s).
         cell.voiceovers = [];
