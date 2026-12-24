@@ -38,11 +38,16 @@
 
   // Messages go to the helper's log on the TV: Lampa itself cannot be inspected from the PC.
   function log(text) {
+    if (window.csAsk) return;
     try { var x = new XMLHttpRequest(); x.open('POST', HELPER + '/log'); x.send('[anitube] ' + text); } catch (e) {}
   }
 
 
+  // The phone app (phone-app/android/assets/voices.js) looks for voice-overs with these same sources and reads the
+  // sites in its own way. What only the helper of the TV can read is left to the TV.
+  var TV_ONLY = 'читає лише телевізор';
   function request(url, done, post, language) {
+    if (window.csAsk) return window.csAsk(url, done, post, language);
     var x = new XMLHttpRequest();
     x.open(post ? 'POST' : 'GET', url);
     if (post) x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
@@ -128,6 +133,23 @@
       if (top === null || rank < top) { top = rank; best = i; }
     });
     return list.some(function (v) { return v.season > 1; }) ? best : 0;
+  }
+  // The site a card opens on: the first in the order that has the title, once those before it answered. A site that
+  // has only later seasons ("Доктор Стоун" on AniTube: the 4th alone) waits for one with the first (late: no more).
+  // found[i]: undefined — not answered yet, null — no title, else {season: its earliest, russian}. Gives {at} or {wait}.
+  // Russian voices with the first season do not take the card from Ukrainian ones.
+  function openingSite(found, count, late) {
+    var kept = -1;
+    for (var k = 0; k < count; k++) {
+      if (found[k] === undefined) { if (kept < 0) return {}; continue; }
+      if (!found[k]) continue;
+      if (kept >= 0 && found[k].russian && !found[kept].russian) continue;
+      if (!(found[k].season > 1)) return {at: k};
+      if (kept < 0 || found[k].season < found[kept].season) kept = k;
+    }
+    if (kept < 0) return {};
+    for (k = 0; k < count && !late; k++) if (found[k] === undefined) return {wait: true};
+    return {at: kept};
   }
   function attr(el, name) { return el.getAttribute(name) || ''; }
 
@@ -221,13 +243,21 @@
   function anitubeByMap(query, done) {
     if (!/[а-яіїєґ]{3}/i.test(query)) return done([]);
     function pick() {
-      var words = skeleton(query);
+      var words = skeleton(query), found;
       if (!words.length) return done([]);
-      done(anitubeMap.map(function (t) {
+      found = anitubeMap.map(function (t) {
         var same = words.filter(function (w) { return t.words.indexOf(w) >= 0; }).length;
         return {href: t.href, score: 2 * same / (words.length + t.words.length)};
-      }).filter(function (t) { return t.score > 0.6; }).sort(function (a, b) { return b.score - a.score; }).slice(0, 5)
-        .map(function (t) { return t.href; }));
+      }).filter(function (t) { return t.score > 0.6; }).sort(function (a, b) { return b.score - a.score; }).slice(0, 5);
+      // "Фрірен: після кінця пригоди" is "Фрірен, що проводжає в останню путь" there: a word that few titles have
+      // is enough to read their pages, and the names on them tell (matches).
+      if (!found.length) words.filter(function (w) { return w.length > 3; }).some(function (w) {
+        var rare = anitubeMap.filter(function (t) { return t.words.indexOf(w) >= 0; });
+        if (rare.length > 5) return false;
+        found = rare;
+        return rare.length;
+      });
+      done(found.map(function (t) { return t.href; }));
     }
     if (anitubeMap) return pick();
     request(ANITUBE.site + '/sitemap.xml', function (error, text) {
@@ -238,16 +268,25 @@
       pick();
     });
   }
+  // The names on a title page: until December 2026 in its share links, now in the heading and in the site's own notes
+  // beside it ("Альтернативні назви", "Японська назва").
+  function anitubeNames(page) {
+    var text = String(page || ''), out = [], m = /intent\/tweet\?text=([^"&]*)/.exec(text), own = text.slice(Math.max(0, text.indexOf('id="full_title"')));
+    function plus(value, by) { String(value || '').replace(/&amp;/g, '&').replace(/&#0?39;|&quot;/g, "'").split(by).forEach(function (n) { n = n.replace(/(%20|\s)+https?:.*$/, '').trim(); if (n && out.indexOf(n) < 0) out.push(n); }); }
+    plus((/<h1[^>]*>([^<]+)/.exec(own) || [])[1], ' / ');
+    plus(m && m[1], ' / ');
+    plus((/Альтернативні назви:<\/span>([^<]*)/.exec(own) || [])[1], /,\s+| \/ /);
+    plus((/Японська назва:<\/span>([^<]*)/.exec(own) || [])[1], ' / ');
+    return {names: out, year: +((/\/xfsearch\/year\/(\d{4})/.exec(own) || /Рік виходу[^0-9]{0,80}(\d{4})/.exec(own) || [0, 0])[1])};
+  }
   // A title page → a search result; one page after another: the site answers 429 to a burst.
   function anitubePages(hrefs, done) {
     var out = [];
     (function next(i) {
       if (i >= hrefs.length) return done(null, out);
       request(hrefs[i], function (error, page) {
-        var m = !error && /intent\/tweet\?text=([^"&]*)/.exec(page || ''), parts = m ? m[1].replace(/&amp;/g, '&').split(' / ') : [];
-        parts = parts.map(function (p) { return p.replace(/(%20|\s)+https?:.*$/, '').trim(); });
-        var year = /Рік виходу[^0-9]{0,80}(\d{4})/.exec(page || '');
-        if (parts[0]) out.push({title: parts[0], alt: parts.slice(1), year: year ? +year[1] : 0, season: seasonOf(parts[0]), id: hrefs[i]});
+        var own = anitubeNames(error ? '' : page), parts = own.names;
+        if (parts[0]) out.push({title: parts[0], alt: parts.slice(1), year: own.year, season: seasonOf(parts[0]), id: hrefs[i]});
         next(i + 1);
       });
     }(0));
@@ -278,8 +317,7 @@
           function use(alt) { if (alt && alt.length) t.alt = alt; if (!--left) done(null, out); }
           if (anitubeAlt[t.id]) return use(anitubeAlt[t.id]);
           request(t.id, function (error, page) {
-            var m = !error && /intent\/tweet\?text=([^"&]*)/.exec(page || ''), parts = m ? m[1].replace(/&amp;/g, '&').split(' / ') : [];
-            var alt = parts.slice(1).map(function (p) { return p.replace(/(%20|\s)+https?:.*$/, '').trim(); });
+            var alt = error ? [] : anitubeNames(page).names;
             if (!error) anitubeAlt[t.id] = alt;
             use(alt);
           });
@@ -1576,6 +1614,7 @@
     playlist: function (page, done) {
       var frame = /<iframe\b[^>]*\ssrc\s*=\s*["']https:\/\/zetvideo\.net\/serial\/(\d+)\/?["']/i.exec(page);
       if (!frame) return done([]);
+      if (window.csAsk) { UAFLIX.tvOnly = true; return done([]); }
       request(HELPER + '/zetvideo/serial/' + frame[1], function (error, text) {
         var match = !error && /\bfile\s*:\s*'(\[[\s\S]*?\])'/.exec(text), list = [];
         if (match) {
@@ -1696,29 +1735,37 @@
     if (value) mixes[vod] = value; else delete mixes[vod];
     try { localStorage.setItem('cs_mix', JSON.stringify(mixes)); } catch (e) {}
   }
-  // The joined 4K did not start in 20 s, or was refused: the same voice-over's usual quality from the same moment, and
-  // next time 4K of this episode only in the menu, until AnimeLib is quick again.
+  // The joined 4K did not start in 20 s, stood still for 12 s later on, or was refused: the same voice-over's usual
+  // quality from the same moment, and next time 4K of this episode only in the menu, until AnimeLib is quick again.
   function mixSlow(url) {
     var id = (/\/mix\/(\d+)\/index/.exec(url) || [])[1];
     if (id && mixes[id]) rememberMix(id, {e: mixes[id].e, p: mixes[id].p, ms: 9999});
   }
   var mixGuardTimer;
   function mixGuard(url) {
-    clearTimeout(mixGuardTimer);
+    if (mixGuardTimer) clearInterval(mixGuardTimer);
     if (!/\/mix\/\d+\/index/.test(url)) return;
-    mixGuardTimer = setTimeout(function () {
+    var stood = 0, before = -1, going = false;
+    mixGuardTimer = setInterval(function () {
       var item = Lampa.Player.opened() && Lampa.Player.playdata(), video = item && Lampa.PlayerVideo.video(), q = item && item.quality;
-      if (!video || item.url !== url || video.src !== url || video.readyState > 2) return;
-      var lower = q && (q['Full HD 1080p'] || q['HD 720p'] || q['SD 480p']), at = video.currentTime || 0;
+      if (!item) { if (going || ++stood > 30) clearInterval(mixGuardTimer); return; }
+      if (item.url !== url) { clearInterval(mixGuardTimer); return; }
+      if (!video || video.src !== url) return;
+      var at = video.currentTime || 0, moved = at !== before && !video.seeking && video.readyState > 2;
+      before = at;
+      if (moved || going && video.paused) { if (at) going = true; stood = 0; return; }
+      if (++stood < (going && !video.seeking ? 6 : 10)) return;
+      var lower = q && (q['Full HD 1080p'] || q['HD 720p'] || q['SD 480p']);
+      clearInterval(mixGuardTimer);
       if (!lower) return;
-      log('4K did not start, lower quality');
+      log('4K stood still at ' + Math.round(at) + ', lower quality');
       mixSlow(url);
       delete q['4K'];
       item.url = lower;
       if (at) video.addEventListener('loadedmetadata', function back() { video.removeEventListener('loadedmetadata', back); video.currentTime = at; });
       video.src = lower;
       video.play();
-    }, 20000);
+    }, 2000);
   }
   function withDub(address, done) {
     var id = (/^https?:\/\/ashdi\.vip\/vod\/(\d+)/.exec(address) || [])[1], mix = canMix && mixes[id];
@@ -1822,6 +1869,7 @@
   function tortugaFile(page, done) {
     var hit = tortugaCache[page];
     if (hit && Date.now() - hit.at < 600000) return done(null, hit.file);
+    if (window.csAsk) return done(TV_ONLY);
     request(page, function (error, text) {
       var call = !error && /new TortugaCore\((\{[\s\S]*?\})\);\s*\};/.exec(text), core = !error && /loadScript\('(\/player\/js\/[^']+es5[^']*)'/.exec(text);
       var id = call && /\bid:\s*"([^"]+)"/.exec(call[1]);
@@ -2257,6 +2305,10 @@
     return qualityName(h > 330 && h < 400 ? 360 : h);
   }
   function mp4Quality(url, done) {
+    if (window.csAsk) return window.csAsk(url, function (error, text) {
+      var z = !error && mp4Size([].map.call(text, function (c) { return c.charCodeAt(0) & 255; }));
+      done(z ? sizeLabel(z) : '');
+    }, null, null, true);
     var x = new XMLHttpRequest(), over = false;
     function finish(label) { if (!over) { over = true; done(label); } }
     x.open('GET', url);
@@ -3143,6 +3195,8 @@
     var source = ANITUBE, titles = [], voices = [], titleIndex = 0, voiceIndex = 0, last = null, tmdb = {};
     var saved = object.csPick || movie.csUhdPick || (Lampa.Storage.get(CHOICE_KEY, '{}') || {})[movie.id] || {};
     var avail = {}, destroyed = false, manualSearch = false, allMode = !saved.one;
+    // Chosen on the phone (lampa2/phone.js): only that site is read, the others when the viewer goes to the filters.
+    var alone = !!object.csAlone && !!saved.source;
 
     var scanOthers, scanTimer, refreshTimer, rowTimer, rowGeneration=0, rowBusy=false, rowScroll, rowVoice;
     function stopRows(){
@@ -3389,13 +3443,26 @@
       var order = chosen ? [chosen].concat(SOURCES.filter(function (s) { return s !== chosen; })) : SOURCES;
       // Up to four sites at a time. The site shown is still the first in this order that has the title: it
       // waits for those before it. found[i]: undefined — not answered yet, null — no title, else its titles.
-      var expanded=false, shown = false, found = [], next = 0, left = order.length, WORKERS = movie.csUhdPick ? 1 : 3;
+      var late = false, lateTimer;
+      alone = alone && !!chosen;
+      // AnimeLib is read beside the chosen site: its 4K picture goes with a Ukrainian voice (mixSoon).
+      var genreIds = movie.genre_ids || (movie.genres || []).map(function (g) { return g.id; });
+      var first = alone && canMix && !chosen.russian && genreIds.indexOf(16) >= 0 && /^(ja|zh|ko)$/.test(movie.original_language || '') ? 2 : 1;
+      if (first > 1) order = [chosen, ANIMELIB].concat(order.filter(function (s) { return s !== chosen && s !== ANIMELIB; }));
+      var expanded=false, shown = false, found = [], next = 0, left = order.length, WORKERS = movie.csUhdPick ? 1 : alone ? first : 3;
       function show() {
         if (shown || destroyed || manualSearch) return;
-        for (var k = 0; k < order.length; k++) {
-          if (found[k] === undefined) return;
-          if (found[k]) { shown = true; source = order[k]; _this.useTitles(found[k].titles, found[k].index); return; }
-        }
+        var pick = openingSite(found, order.length, late || !!chosen || !movie.name);
+        if (pick.wait && !lateTimer) lateTimer = setTimeout(function () { late = true; show(); }, 6000);
+        if (pick.at === undefined) return;
+        shown = true; clearTimeout(lateTimer);
+        source = order[pick.at];
+        _this.useTitles(found[pick.at].titles, found[pick.at].index);
+      }
+      // The earliest season a site has: its voice-overs carry theirs, or the title does.
+      function earliest(title) {
+        var list = (title.probedVoices || []).map(function (v) { return v.season; }).filter(function (n) { return n > 0; });
+        return list.length ? Math.min.apply(Math, list) : title.season || 1;
       }
       function finished() {
         if (--left || destroyed) return;
@@ -3412,9 +3479,10 @@
         }
         // A catalog entry already names its site. Wait until the viewer visits
         // the filters before querying other sites. A failed first site never blocks fallback.
-        if (movie.csUhdPick && chosen && shown && next===1 && !expanded) {
-          scanOthers=function(){ clearTimeout(scanTimer); expanded=true; scanOthers=null; worker(); };
-          scanTimer=setTimeout(function(){ if(!destroyed && scanOthers)scanOthers(); },6000);
+        if ((movie.csUhdPick || alone) && chosen && shown && next===first && !expanded) {
+          if (scanOthers) return;
+          scanOthers=function(){ clearTimeout(scanTimer); expanded=true; scanOthers=null; if (alone) { alone=false; _this.buildFilter(); worker(); worker(); } worker(); };
+          if (!alone) scanTimer=setTimeout(function(){ if(!destroyed && scanOthers)scanOthers(); },6000);
           return;
         }
         var i = next++, src = order[i];
@@ -3422,7 +3490,7 @@
           if (!found[i]) found[i] = null;
           show();
           avail[src.name] = state;
-          if (i===0 && state.state!=='yes')expanded=true;
+          if (i===0 && state.state!=='yes'){ expanded=true; if (alone && !destroyed) { alone=false; setTimeout(function () { worker(); worker(); }); } }
           if (src === PARLORATE && source === PARLORATE && state.list) queueAllPar(state.list);
           if (!destroyed) {
             if ($('body').hasClass('selectbox--open')) refreshMenu(src);
@@ -3450,7 +3518,7 @@
           }
           (function candidate(k) {
             probe(src, sorted[k], sure, function () {
-              found[i] = {titles: sure, index: sure.indexOf(sorted[k])};
+              found[i] = {titles: sure, index: sure.indexOf(sorted[k]), season: earliest(sorted[k]), russian: !!src.russian};
               show();
             }, function (state) {
               if (state.state === 'yes') return settled(state);
@@ -3609,7 +3677,11 @@
       titles = sortTitles(list);
       // A picked result stays picked; otherwise the one chosen before for this card, or the first season.
       titleIndex = index === undefined ? 0 : titles.indexOf(list[index]);
-      if (index === undefined) titles.forEach(function (t, n) { if (String(t.id) === saved.title) titleIndex = n; });
+      if (index === undefined) {
+        // Only the season is known (the phone asks for it): the first title of that season.
+        if (!saved.title && saved.season > 1) titles.some(function (t, n) { return (t.season || 1) === saved.season && ((titleIndex = n), true); });
+        titles.forEach(function (t, n) { if (String(t.id) === saved.title) titleIndex = n; });
+      }
       log(source.name + ' title ' + titles[titleIndex].title);
       titles.forEach(function (t) { t.dead = false; });
       titles.auto = index === undefined;
@@ -3684,7 +3756,7 @@
       })));
       // How many sites have answered, while they are being asked.
       var answered = SOURCES.filter(function (s) { return avail[s.name] && avail[s.name].state !== 'wait'; }).length;
-      filter.render().find('.filter--sort span').text('Джерело' + (answered && answered < SOURCES.length ? ' · ' + answered + ' із ' + SOURCES.length : ''));
+      filter.render().find('.filter--sort span').text('Джерело' + (answered && answered < SOURCES.length && !alone ? ' · ' + answered + ' із ' + SOURCES.length : ''));
       // The chosen voice-over's own quality: one site may hold 720p and 4K ones (AnimeON, 10GU).
       var own = siteQuality();
       filter.chosen('sort', [allMode ? 'Усі' : source === PARLORATE ? $.trim(shortSite(source) + ' ' + parVoiceQuality(voices[voiceIndex])) : source.title + (own ? ' · ' + own : '')]);
@@ -3848,7 +3920,7 @@
       var want = phoneStart, voice = voices[voiceIndex];
       if (!want || !voice || !voice.episodes || !voice.episodes.length) return;
       phoneStart = null;
-      if (want.voice && voice.title !== want.voice || want.source && source.name !== want.source) return want.done('voice');
+      if (want.voice && voice.title !== want.voice || want.source && source.name !== want.source || want.season && movie.name && season() !== want.season) return want.done('voice');
       var at = movie.name ? -1 : 0;
       voice.episodes.forEach(function (ep, i) { if (movie.name && +ep.number === +want.episode) at = i; });
       if (at < 0) return want.done('episode');
@@ -3860,8 +3932,8 @@
       object.csPhone({
         alive: function () { return !destroyed; },
         progress: function () {
-          var done = SOURCES.filter(function (s) { return avail[s.name] && avail[s.name].state !== 'wait'; }).length;
-          return {done: done, all: SOURCES.length};
+          var asked = alone ? SOURCES.filter(function (s) { return s.name === saved.source; }) : SOURCES;
+          return {done: asked.filter(function (s) { return avail[s.name] && avail[s.name].state !== 'wait'; }).length, all: asked.length};
         },
         seasons: allSeasons,
         list: function (S, done) {
@@ -4313,7 +4385,7 @@
         var cell = {title: [name, episode.title === name ? '' : episode.title, label(voice)].filter(Boolean).join(' · ')};
         cell.hls_type = src.native ? 'native' : 'hlsjs';
         cell.csKino = true;
-        cell.csEpisode = {season: movie.name ? season() : 0, number: movie.name ? episode.number : 0, voice: voice.title, source: src.name};
+        cell.csEpisode = {season: movie.name ? season() : 0, number: movie.name ? episode.number : 0, voice: voice.title, source: src.name, page: titles[titleIndex] ? String(titles[titleIndex].id) : ''};
         // On webOS Lampa starts every video twice, to read a torrent's sound tracks from the first go. Here a
         // stream is one voice-over with one track: an empty list of tracks saves the second start (6.3 → 3.1 s).
         cell.voiceovers = [];
@@ -4467,7 +4539,7 @@
     } catch (error) { log('button ' + error); }
   }
   // For checks from the PC in our own browser (the same engine and network rules as Lampa).
-  window.claudespaceAnitubeApi = {release:'2026.12.22',scenery: scenery,localQuality:4,voiceKey: voiceKey, sources: SOURCES, matches: matches, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
+  window.claudespaceAnitubeApi = {release:'2026.12.24',plain: plain, ruVoice: ruVoice, qualityOf: qualityOf,qualityRank: qualityRank, tvOnly: TV_ONLY, otherShow: OTHER_SHOW,scenery: scenery,localQuality:4,voiceKey: voiceKey, sources: SOURCES, matches: matches, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
   function init() {
     try { animelibCheck(); setInterval(animelibCheck, 60000); } catch (e) {}
     // Lampa's settings: "Кіно UA" → sign in to AnimeLib (its login page has a bot check, ALTCHA, so it
@@ -4587,6 +4659,7 @@
     });
     resume();
   }
+  if (window.csAsk) return;
   if (window.appready) init();
   else Lampa.Listener.follow('app', function (e) { if (e.type === 'ready') init(); });
 }());
