@@ -4346,6 +4346,9 @@
     this.play = function (index) {
       var voice = voices[voiceIndex], src = source;
       var playRequest=++currentPlay; clearTimeout(rowTimer);
+      // The menu or another page opened while the stream is looked for: the video must not jump out over it.
+      var here=_this.inActivity();
+      function left(){return Lampa.Activity.active().activity!==_this.activity||here&&!_this.inActivity()}
       if (src === PARLORATE) {
         clearTimeout(probeDelay); pendingPar.length = 0;
         if (cancelProbe) { cancelProbe(); cancelProbe = activeEp = null; }
@@ -4417,6 +4420,7 @@
       });
       stream(voice.episodes[index], function (url, error, qualities, native) {
         if(destroyed||voices[voiceIndex]!==voice||playRequest!==currentPlay)return;
+        if(left())return log('left before the start');
         if (!url) return Lampa.Noty.show('Не вдалося отримати відео цієї серії' + (error ? ': ' + error : ''));
         url = ahead(url, qualities, playlist[index]);
         playlist[index].url = url;
