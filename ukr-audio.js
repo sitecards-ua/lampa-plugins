@@ -95,6 +95,51 @@
     return best;
   }
 
+  // ---- Якою мовою дивитись: 'ua', 'ru', 'any' (не чіпати) або інша, яку глядач сам увімкнув у цьому фільмі. ----
+  // cs_lang: {all: для всіх, one: {'tv123': для цього}}; пишуть phone.js (вибір у телефоні) і learn().
+  var RU_LANG = /^(?:ru|rus|ru-ru|russian|русский)$/i;
+  var RU_NAME = /(?:^|[^a-zа-яіїєґ])(?:rus?|рус|дубл|dub|mvo|dvo|avo|дб|пм)(?![a-zа-яіїєґ])|русск|росій|дубляж|дублир|многоголос|двухголос|одноголосый|закадров/i;
+  var title = '';             // фільм, який зараз грає
+  function langs() { var s; try { s = window.Lampa.Storage.get('cs_lang', '{}'); } catch (e) {} return s && typeof s === 'object' ? s : {}; }
+  function wanted() { var s = langs(); return s.one && s.one[title] || s.all || 'ua'; }
+  function cardOf() {
+    try { var a = window.Lampa.Activity.active() || {}, c = a.movie || a.card; return c && c.id ? (c.name ? 'tv' : 'movie') + c.id : ''; } catch (e) { return ''; }
+  }
+  // Глядач увімкнув іншу доріжку: цей фільм чи серіал і надалі йде цією мовою.
+  function learn(d) {
+    var s = langs(), lang = rate(d) ? 'ua' : rateRus(d) ? 'ru' : d.lang, keys;
+    if (!title || !lang) return;
+    s.one = s.one || {};
+    delete s.one[title]; s.one[title] = lang;
+    keys = Object.keys(s.one);
+    keys.slice(0, Math.max(0, keys.length - 200)).forEach(function (k) { delete s.one[k]; });
+    try { window.Lampa.Storage.set('cs_lang', s); } catch (e) {}
+  }
+
+  // Наскільки це російська озвучка: дубляж, багатоголоса, просто російська, одноголоса, опис для незрячих; 0 — ні.
+  function rateRus(d) {
+    var blind = BLIND_RE.test(d.text);
+    if (!blind && COMMENT_RE.test(d.text)) return 0;
+    if (!RU_LANG.test(d.lang) && (d.lang && d.lang !== 'eng' && d.lang !== 'en' || SUBS_RE.test(d.text) || rate(d) || !RU_NAME.test(d.text))) return 0;
+    return blind ? 1 : /дубл|(?:^|[^a-z])dub|лиценз|itunes|red ?head/i.test(d.text) ? 5 : /mvo|многоголос|(?:^|[^а-я])пм(?![а-я])/i.test(d.text) ? 4 : /(?:^|[^a-zd])a?vo(?![a-z])|одноголос|автор/i.test(d.text) ? 2 : 3;
+  }
+  function findRus(tracks) {
+    var best = -1, top = 0;
+    describe(tracks).forEach(function (d, i) { var n = rateRus(d); if (n > top) { top = n; best = i; } });
+    return best;
+  }
+  function findVoice(tracks) {
+    var want = wanted(), all, idx, i;
+    if (want === 'any') return -1;
+    if (want === 'ru') { idx = findRus(tracks); return idx < 0 ? findUkr(tracks) : idx; }
+    if (want !== 'ua') for (all = describe(tracks), i = 0; i < all.length; i++) if (all[i].lang === want && !COMMENT_RE.test(all[i].text)) return i;
+    idx = findUkr(tracks);
+    if (idx >= 0 || want !== 'ua') return idx;
+    // Української нема, а перша доріжка — корейська чи англійська: краще російська. Російська перша — грає й так.
+    all = describe(tracks);
+    return rateRus(all[0]) ? -1 : findRus(tracks);
+  }
+
   // Доріжка, яку глядач вибрав у попередній серії, або -1.
   function findWish(tracks) {
     if (!wish) return -1;
@@ -117,6 +162,7 @@
     if (picked && (now = selected(picked.list)) >= 0 && now !== picked.idx) {
       wish = describe(picked.list)[now];
       wish.i = now; wish.n = picked.list.length;
+      learn(wish);
     }
     if (pickedSubs && (now = selected(pickedSubs.list)) >= 0) {
       if (pickedSubs.idx >= 0) ownSubs = now !== pickedSubs.idx;
@@ -153,8 +199,8 @@
     if (tracks.length < 2) return; // одна доріжка — нема з чого вибирати
 
     var idx = findWish(tracks), mine = turn;
-    if (idx < 0) idx = findUkr(tracks);
-    if (idx < 0) { log(source, 'української доріжки немає,', tracks.length, 'доріжок'); return; }
+    if (idx < 0) idx = findVoice(tracks);
+    if (idx < 0) { log(source, 'доріжку не чіпаю,', tracks.length, 'доріжок'); return; }
 
     // Невелика пауза: на webOS доріжку перемикає системний плеєр, він має встигнути стартувати.
     setTimeout(function () {
@@ -282,6 +328,7 @@
     L.Player.listener.follow('start', function (data) {
       clearInterval(keepTimer);
       fresh();
+      title = cardOf();
       // Наступна серія йде одразу за попередньою; усе інше — новий перегляд, вибір глядача на нього не поширюється.
       if (!(data && data.continue_play && Date.now() - left < 60000)) { wish = null; ownSubs = false; }
       translateTracks = data && data.translate && data.translate.tracks || null;

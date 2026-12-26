@@ -47,6 +47,60 @@
     return Array.isArray(item.languages) && item.languages.some(isUkr);
   }
 
+  // ---- Російська озвучка: 'dub', 'multi', 'two', 'one' — яка саме; 'yes' — є, а яка, не сказано; '?' — назва мовчить; '' — нема. ----
+  var L = '(?:^|[^A-Za-zА-Яа-яІіЇїЄєҐґ0-9])(?:\\d\\s?[xхXХ]\\s?)?', R = '(?![A-Za-zА-Яа-яІіЇїЄєҐґ0-9])';
+  function word(codes, more) { return new RegExp(L + '(?:' + codes + ')' + R + (more ? '|' + more : '')); }
+  // Скорочення Kinozal (ДБ, ПМ, ПД, ЛМ, АП) і RuTracker (Dub, MVO, DVO, AVO), далі студії: їм віримо, коли скорочення нема.
+  var KINDS = [['dub', word('ДБ|D[Uu][Bb]', '[Дд]убл(?:яж|иров)|[Лл]ицензи')], ['multi', word('ПМ|ЛМ|MVO', '[Мм]ногоголос')], ['two', word('ПД|ЛД|DVO', '[Дд]вухголос')], ['one', word('ПО|ЛО|АП|AVO|SVO|VO', '[Оо]дноголос|[Аа]вторск')]];
+  var STUDIOS = [['dub', /\|\s*iTunes|Red ?Head ?Sound|Movie ?Dubbing|Пифагор|Невафильм/i],
+    ['multi', /Lost-?Film|HD ?Rezka|Jaskier|TV ?Shows|New-?Studio|Кубик в|Кураж|AlexFilm|ColdFilm|BaibaKo|Amedia|Soft ?Box|LE-Production|Flarrow|Ultradox|IdeaFilm|ViruseProject|Good People|GREEN ?TEA|DubLik|Студийная Банда/i]];
+  // Rutor: «| D, P2, A | iTunes».
+  var LETTERS = /\|\s*((?:(?:\d\s?[xх]\s?)?(?:D|P[12]?|L[12]?|A)\s*(?:,\s*|(?=[|(]|$)))+)/, LETTER = [['dub', /D/], ['multi', /[PL](?!\d)/], ['two', /[PL]2/], ['one', /[PL]1|A/]];
+  var RUS = word('R[Uu][Ss]|Russian|R[Uu]|РУ|[Рр]ус(?:ск[а-я]*)?\\.?'), ANIME = /\[(?:[^\]]*[\s,+])?RUS(?=[\s(,+\]])/, OTHER = word('Original|Оригинал|БП|E[Nn][Gg]?|Kor|KOR|Chi|CHI|Jap|JAP|Jpn');
+  // «Rus Sub», «EN, Ru Sub», «рус. субтитры»: мова субтитрів, а не озвучки.
+  var LANG_SUBS = new RegExp('(?:^|[^a-zа-яіїєґ])(?:[a-zа-яіїєґ]{2,3}\\.?\\s*[\\/&,]\\s*)*(?:rus?|eng?|рус|англ)[а-я]*\\.?[\\s._-]*' + SUBS, 'ig');
+  var CYRILLIC = /[а-яё]/i, OURS = /toloka|mazepa|utopia|hurtom/i, OUR_STUDIO = /postmodern|постмодерн|le ?doyen|hurtom|гуртом|цікава ідея|так треба|дніпрофільм|дубльован/i;
+  function first(list, text) { for (var i = 0; i < list.length; i++) if (list[i][1].test(text)) return list[i][0]; return ''; }
+  function kindOf(text) { return first(KINDS, text) || first(LETTER, (LETTERS.exec(text) || [])[1] || '') || first(STUDIOS, text); }
+  function titleRus(item) {
+    var title = String(item.Title || ''), year = title.search(YEAR), release = title.search(RELEASE), ours = OURS.test(item.Tracker || ''), kind;
+    if (year < 0 && release < 0) return ours ? '' : '?';
+    var text = title.slice(year < 0 ? release : release < 0 ? year : Math.min(year, release));
+    var audio = text.replace(LANG_SUBS, ' ').replace(SUBS_AFTER, ' ').replace(SUBS_LIST, ' ').split(SUBS_REST)[0].split(ST_REST)[0];
+    // Кожна доріжка окремо: «Ukr (Dub, LeDoyen)» не робить російським увесь список. Дужки лишаються зі своєю доріжкою.
+    var parts = audio.replace(/\(([^)]*)\)/g, function (all, inside) { return '(' + inside.replace(/[+,|\/]/g, ' ') + ')'; }).split(/[+;\/\[\]]|,(?!\s*(?:[PL][12]?|D|A)\s*(?:[,|(]|$))|(?=\|)/)
+      .filter(function (part) { return !UKR.test(part) && !UA.test(part) && !OUR_STUDIO.test(part); });
+    if (!ours && (kind = kindOf(parts.join('\n')))) return kind;
+    if (ANIME.test(title) || parts.some(function (part) { return RUS.test(part); })) return 'yes';
+    // Фільм Росії чи СРСР: оригінал і є російською.
+    if (!ours && /(?:19|20)\d\d,\s*(?:Росси|СССР)/.test(text)) return 'yes';
+    return ours || audio !== text || OTHER.test(audio) || titleAudio(title) > 0 ? '' : '?';
+  }
+  function isRus(value) { return /^(?:ru|rus|ru-ru|russian|русский)$/i.test(String(value || '').trim()); }
+  function rusAudio(item) {
+    if (!item) return '';
+    var audio = streamsOf(item).filter(function (track) { return track && track.codec_type === 'audio'; });
+    function lang(track) { var l = track.tags && track.tags.language; return l === 'und' ? '' : l; }
+    var rus = audio.filter(function (track) { return isRus(lang(track)); }), told = titleRus(item), langs;
+    if (rus.length) return kindOf(rus.map(function (track) { return track.tags.title || ''; }).join('\n')) || (told === '?' ? '' : told) || 'yes';
+    if (audio.length && audio.every(lang)) return '';
+    if (told !== '?') return told;
+    langs = Array.isArray(item.languages) ? item.languages.filter(Boolean) : [];
+    if (langs.length) return langs.some(isRus) ? 'yes' : '';
+    return CYRILLIC.test(item.Title) ? '?' : '';
+  }
+
+  // Якою мовою хочуть дивитись: 'ua', 'ru' або 'any' (будь-якою). Телефон каже сам (csWant), на ТВ це пам'ятає Lampa (cs_lang, пише phone.js).
+  function wanted(card) {
+    var w = typeof window === 'undefined' ? null : window, all;
+    try {
+      if (w && w.csWant) return w.csWant(card);
+      all = w && w.Lampa && w.Lampa.Storage && w.Lampa.Storage.get('cs_lang', '{}');
+      if (all && typeof all === 'object') return all.one && card && all.one[(card.name ? 'tv' : 'movie') + card.id] || (all.all === undefined ? 'ua' : all.all);
+    } catch (e) {}
+    return 'ua';
+  }
+
   // Чого цей ТВ не відтворить (AV1, 8K, лише Dolby Vision) — так само, як позначає torrent-colors.js.
   function unplayable(item) {
     var video = streamsOf(item).filter(function (track) { return track && track.codec_type === 'video'; })[0] || {};
@@ -69,29 +123,31 @@
   }
 
   // Lampa питає список кілька разів поспіль, тож місце роздачі рахуємо один раз (поле невидиме для копій і JSON).
-  function groupOf(item) {
-    if (!item) return 3;
-    if (item.csGroup === undefined) Object.defineProperty(item, 'csGroup', { value:
-      (hasUkrAudio(item) ? 0 : 3) + (dead(item) || unplayable(item) ? 2 : onlyNnm(item) ? 1 : 0) });
-    return item.csGroup;
+  function groupOf(item, want) {
+    if (!item) return 6;
+    if (item.csFacts === undefined) Object.defineProperty(item, 'csFacts', { value:
+      { ukr: hasUkrAudio(item), rus: rusAudio(item), late: dead(item) || unplayable(item) ? 2 : onlyNnm(item) ? 1 : 0 } });
+    var f = item.csFacts;
+    // Російською: спершу дубляж і багатоголосі, далі одноголосі й ті, де назва мовчить, останні — без озвучки.
+    return f.late + (want === 'ua' ? f.ukr ? 0 : 6 : want === 'ru' ? !f.rus ? 6 : f.rus === '?' || f.rus === 'one' ? 3 : 0 : 0);
   }
 
-  function ukrFirst(list) {
-    // Українські, решта; у кожній групі роздачі лише з NNM-Club нижче, а ті, що не заграють (без роздавачів, AV1), останні.
-    var groups = [[], [], [], [], [], []];
-    list.forEach(function (item) { groups[groupOf(item)].push(item); });
+  function ukrFirst(list, want) {
+    // Потрібною мовою, решта; у кожній групі роздачі лише з NNM-Club нижче, а ті, що не заграють (без роздавачів, AV1), останні.
+    var groups = [[], [], [], [], [], [], [], [], []];
+    list.forEach(function (item) { groups[groupOf(item, want)].push(item); });
     [].concat.apply([], groups).forEach(function (item, index) { list[index] = item; });
     return list;
   }
 
-  function prioritize(data) {
+  function prioritize(data, card) {
     if (!data || !Array.isArray(data.Results)) return data;
     var list = data.Results.slice();
     var ordered = Object.assign({}, data);
     // Lampa може відсортувати масив на місці або замінити його після групування переглянутих.
     Object.defineProperty(ordered, 'Results', {
       enumerable: true,
-      get: function () { return ukrFirst(list); },
+      get: function () { return ukrFirst(list, wanted(card)); },
       set: function (next) { if (Array.isArray(next)) list = next; }
     });
     return ordered;
@@ -122,7 +178,7 @@
   function latinTitle(card) {
     var alt = card && card.alternative_titles;
     var list = alt && (alt.results || alt.titles);
-    if (!Array.isArray(list)) return '';
+    if (!Array.isArray(list)) return card && card.csEn || '';
     var latin = list.filter(function (item) {
       return item && typeof item.title === 'string' && item.title.trim().length >= 3 && latinOnly.test(item.title);
     });
@@ -130,7 +186,59 @@
     return pick(function (item) { return /romaji/i.test(item.type || ''); }) ||
       pick(function (item) { return (card.origin_country || []).indexOf(item.iso_3166_1) >= 0 || item.iso_3166_1 === 'JP' || item.iso_3166_1 === 'KR'; }) ||
       pick(function (item) { return item.iso_3166_1 === 'US' && !/literal/i.test(item.type || ''); }) ||
-      pick(function () { return true; }) || '';
+      pick(function () { return true; }) || card.csEn || '';
+  }
+
+  // Російська назва: csRu кладе телефон (torrents.js), на ТВ — з інших назв TMDB.
+  function russianTitle(card) {
+    var alt = card.alternative_titles, list = alt && (alt.results || alt.titles) || [];
+    return card.csRu || (list.filter(function (item) { return item && item.iso_3166_1 === 'RU' && CYRILLIC.test(item.title || ''); })[0] || {}).title || '';
+  }
+
+  // Назва в ієрогліфах. Коли Jac.red знаходить картку за українською назвою, більше він ні за чим не шукає: «Чорна конюшина» давала лише
+  // українські роздачі, а «Чёрный клевер / Black Clover» — ні. Тому картку питаємо ще й латинською назвою (card), а другий запит — просто
+  // текст (text): він знаходить усі роздачі, де ця назва є.
+  // «Burakku Kurōbā» — той самий Black Clover на слух: на трекерах тоді англійська назва, інакше в аніме ромадзі.
+  function bones(name) {
+    return String(name).toLowerCase().normalize('NFD').replace(/ph/g, 'f').replace(/th|c(?=[eiy])/g, 's').replace(/sh/g, 's').replace(/ch/g, 'j').replace(/ck|c|q/g, 'k').replace(/x/g, 'ks')
+      .replace(/l/g, 'r').replace(/v/g, 'b').replace(/z/g, 's').replace(/[^bdfghjkmnprst]/g, '').replace(/(.)\1+/g, '$1');
+  }
+  function soundsLike(a, b) {
+    a = bones(a); b = bones(b);
+    var row = [], i, j, was, next;
+    for (j = 0; j <= b.length; j++) row[j] = j;
+    for (i = 1; i <= a.length; i++) for (was = row[0], row[0] = i, j = 1; j <= b.length; j++) { next = Math.min(row[j] + 1, row[j - 1] + 1, was + (a[i - 1] === b[j - 1] ? 0 : 1)); was = row[j]; row[j] = next; }
+    return row[b.length] <= Math.max(1, Math.floor(Math.max(a.length, b.length) / 4));
+  }
+  function latinNames(card) {
+    var alt = card && card.alternative_titles, us = (alt && (alt.results || alt.titles) || []).filter(function (t) { return t && t.iso_3166_1 === 'US' && !t.type && latinOnly.test(t.title || ''); })[0];
+    var heard = latinTitle(card), en = card && card.csEn || us && us.title || '', kinds = card && (card.genres || []).map(function (g) { return g.id; }).concat(card.genre_ids || []) || [];
+    if (!latinOnly.test(en)) en = '';
+    if (!heard && !en) return null;
+    var text = !en || heard && kinds.indexOf(16) >= 0 && !soundsLike(heard, en) || heard && !kinds.length && !soundsLike(heard, en) ? heard : en;
+    return {text: text, card: [en, heard].filter(function (n) { return n && n !== text; })[0] || text};
+  }
+  // Англійська й російська назви (на телефоні їх кладе torrents.js).
+  function learnNames(card, done) {
+    var L = typeof window === 'undefined' ? null : window.Lampa, over = false, timer;
+    if (!card || !card.id || card.csEn !== undefined || !L || !L.TMDB || !L.Reguest) return done();
+    function end(json) {
+      if (over) return;
+      over = true; clearTimeout(timer);
+      card.csEn = json && (json.name || json.title) || '';
+      (json && json.translations && json.translations.translations || []).forEach(function (t) { if (t.iso_639_1 === 'ru' && t.data) card.csRu = t.data.name || t.data.title || ''; });
+      if (json && !card.alternative_titles) card.alternative_titles = json.alternative_titles;
+      done();
+    }
+    timer = setTimeout(end, 5000);
+    try { new L.Reguest().silent(L.TMDB.api((card.name ? 'tv/' : 'movie/') + card.id + '?api_key=' + L.TMDB.key() + '&language=en-US&append_to_response=alternative_titles,translations'), end, function () { end(); }); } catch (e) { end(); }
+  }
+  // Одне слово («Monster») є й у чужих назвах: лишаємо роздачі, де якась із назв з нього починається.
+  function ofName(list, name) {
+    function flat(t) { return String(t || '').toLowerCase().replace(/[^0-9a-zа-яіїєґё]+/g, ' ').trim(); }
+    var want = flat(name);
+    if (want.indexOf(' ') > 0) return list;
+    return list.filter(function (item) { return String(item.Title || '').split(/[\/|\[\]()]/).some(function (part) { part = flat(part); return part === want || part.indexOf(want + ' ') === 0; }); });
   }
 
   function alternateNames(params, selected) {
@@ -140,6 +248,7 @@
     var card = params.movie || {};
     var names = eastAsianScript.test(selected) ? [card.title, card.name, params.search_two] :
       [params.search_two, card.title, card.name];
+    if (wanted(card) === 'ru') names.unshift(russianTitle(card));
     return names.filter(function (value) {
       return typeof value === 'string' && !eastAsianScript.test(value);
     });
@@ -157,15 +266,20 @@
     parser.get = function (params, done, fail) {
       var context = this;
       if (params && params.component === 'torrents' && !params.clarification && !params.from_search &&
-          eastAsianScript.test(String(params.search || ''))) {
-        var latin = latinTitle(params.movie);
-        if (latin) params = Object.assign({}, params, { search: latin, claudeOriginalSearch: params.search });
+          eastAsianScript.test(String(params.search || '')) && !params.csNames) {
+        return learnNames(params.movie, function () {
+          var names = latinNames(params.movie), card = params.movie || {}, more = {}, title = card.title || card.name;
+          if (!names) return parser.get.call(context, Object.assign({}, params, { csNames: {} }), done, fail);
+          more.original_title = names.card;
+          if (!title || eastAsianScript.test(title)) more.title = card.csRu || names.text;
+          parser.get.call(context, Object.assign({}, params, { search: names.text, claudeOriginalSearch: params.search, csNames: names, movie: Object.assign({}, card, more) }), done, fail);
+        });
       }
       var selected = String(params && params.search || '').trim().toLowerCase();
-      var second = alternateNames(params, selected).find(function (value) {
+      var second = params && params.csNames && params.csNames.text || alternateNames(params, selected).find(function (value) {
         return typeof value === 'string' && value.trim().length >= 3 && value.length <= 180 && value.trim().toLowerCase() !== selected;
       });
-      if (!second) return get.call(context, params, function (data) { done(prioritize(data)); }, fail);
+      if (!second) return get.call(context, params, function (data) { done(prioritize(data, params && params.movie)); }, fail);
 
       var firstError;
       function searchSecond(first, attempt) {
@@ -174,12 +288,13 @@
         return get.call(context, fallback, function (response) {
           var firstList = first && Array.isArray(first.Results) ? first.Results : [];
           var nextList = response && Array.isArray(response.Results) ? response.Results : [];
-          done(prioritize(Object.assign({}, response, first, { Results: union(firstList, nextList) })));
+          if (params.csNames) nextList = ofName(nextList, second);
+          done(prioritize(Object.assign({}, response, first, { Results: union(firstList, nextList) }), params && params.movie));
         }, function (error) {
           if (first && attempt < delays.length) {
             return setTimeout(function () { searchSecond(first, attempt + 1); }, delays[attempt]);
           }
-          if (first) done(prioritize(first));
+          if (first) done(prioritize(first, params && params.movie));
           else fail(firstError || error);
         });
       }
@@ -193,6 +308,7 @@
 
   if (typeof module !== 'undefined' && module.exports) module.exports = { install: install };
   if (typeof window === 'undefined') return;
+  window.csRusAudio = rusAudio;
   window.csUkrAudio = hasUkrAudio;   // тим самим правилом позначає роздачі phone.js
   if (window.Lampa && window.Lampa.Parser) install(window.Lampa.Parser);
   else {

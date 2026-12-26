@@ -199,7 +199,7 @@
     qbar.className = 'tc-qbar';
     bar.parentNode.insertBefore(qbar, bar.nextSibling); // окремий вузький рядок під панеллю — не стискає «Пошук» і «Сортувати»
     var uk = Lampa.Lang.translate('filter_lang_uk');
-    var defs = [['UKR', 'lang', uk], ['1080p', 'quality', '1080p'], ['4K', 'quality', '4k']];
+    var defs = [['UKR', 'lang', uk], ['RUS', 'lang', Lampa.Lang.translate('filter_lang_ru')], ['1080p', 'quality', '1080p'], ['4K', 'quality', '4k']];
     var btns = defs.map(function (d) {
       var b = document.createElement('div');
       b.className = 'simple-button simple-button--filter selector tc-q';

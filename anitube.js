@@ -3,13 +3,13 @@
 // http://127.0.0.1:8765); the helper on the TV does the requests a page cannot (those that need a site's
 // Referer, MOON's stream). Source: Claude Space PC/LG-TV.
 // Built like Lampa's online plugins (online_mod by nb557, the BwaRC "Онлайн" plugin): a card button opens a
-// screen with the poster, "Джерело" (the site: AniTube, AnimeON, Mikai, AnimeLib, YummyAnime, YummyAni, UAFlix, Eneyida, UASerials, Serialno, BambooUA, Unimay), a Filter
+// screen with the poster, "Джерело" (the site: AniTube, AnimeON, Mikai, AniLibria, AnimeLib, YummyAnime, YummyAni, UAFlix, Eneyida, UASerials, Serialno, BambooUA, Unimay), a Filter
 // (title/season found there, voice-over), a search for one's own query and the list of episodes; an
 // episode plays in Lampa's own player with the voice-over's episodes as its playlist. The choice is
 // remembered per title. A site's result is taken only when its name and year match the card (names
 // include TMDB's English and alternative titles); the viewer's own search lists results to pick from.
 // Players: MOON (AniTube, AnimeON) — our helper reads each episode's signed HLS stream out of MOON's page;
-// Kodik (AnimeLib, YummyAnime, YummyAni) — its HLS links are read as online_mod does; ZetVideo (UAFlix), HDVB (Eneyida, UASerials), BambooUA, Unimay — plain HLS; Tortuga (Serialno, Mikai) — its own script reads the playlist. ASHDI (AnimeUA, AniTube's fallback) — over plain http, its https certificate being unknown to this TV's 2018
+// AniLibria — its own files up to 1080p, from its open API; Kodik (AnimeLib, YummyAnime, YummyAni; 720p at most, so the last resort everywhere) — its HLS links are read as online_mod does; ZetVideo (UAFlix), HDVB (Eneyida, UASerials), BambooUA, Unimay — plain HLS; Tortuga (Serialno, Mikai) — its own script reads the playlist. ASHDI (AnimeUA, AniTube's fallback) — over plain http, its https certificate being unknown to this TV's 2018
 // certificates and FENIX does not start here. A new site is one more entry in SOURCES. ES5 for Chromium 53.
 (function () {
   'use strict';
@@ -124,28 +124,29 @@
   }
   function bySubs(a, b) { return a.subs - b.subs; }
   // What a title opens with when nothing is remembered: the earliest season (sites list voice-overs in any
-  // order: "Доктор Хто" opened at season 9), there a voice-over with its first episode, not subtitles.
+  // order: "Доктор Хто" opened at season 9), there a voice-over with its first episode, not subtitles, not from Kodik.
   function firstVoice(list) {
     var best = 0, top = null;
     list.forEach(function (v, i) {
       var whole = !v.episodes || v.episodes.some(function (e) { return e.number === 1; });
-      var rank = (v.season || (v.season === 0 ? 1000 : 1)) * 4 + (v.subs ? 2 : 0) + (whole ? 0 : 1);
+      var rank = (v.season || (v.season === 0 ? 1000 : 1)) * 8 + (v.subs ? 4 : 0) + (whole ? 0 : 2) + (v.kodik ? 1 : 0);
       if (top === null || rank < top) { top = rank; best = i; }
     });
-    return list.some(function (v) { return v.season > 1; }) ? best : 0;
+    return list.some(function (v) { return v.season > 1 || v.kodik; }) ? best : 0;
   }
   // The site a card opens on: the first in the order that has the title, once those before it answered. A site that
   // has only later seasons ("Доктор Стоун" on AniTube: the 4th alone) waits for one with the first (late: no more).
-  // found[i]: undefined — not answered yet, null — no title, else {season: its earliest, russian}. Gives {at} or {wait}.
-  // Russian voices with the first season do not take the card from Ukrainian ones.
+  // found[i]: undefined — not answered yet, null — no title, else {season: its earliest, russian, kodik}. Gives {at} or {wait}.
+  // Russian voices with the first season do not take the card from Ukrainian ones. A site with nothing but Kodik waits too.
   function openingSite(found, count, late) {
     var kept = -1;
+    function flaw(f) { return (f.season > 1 ? f.season * 2 : 0) + (f.kodik ? 1 : 0); }
     for (var k = 0; k < count; k++) {
       if (found[k] === undefined) { if (kept < 0) return {}; continue; }
       if (!found[k]) continue;
       if (kept >= 0 && found[k].russian && !found[kept].russian) continue;
-      if (!(found[k].season > 1)) return {at: k};
-      if (kept < 0 || found[k].season < found[kept].season) kept = k;
+      if (!flaw(found[k])) return {at: k};
+      if (kept < 0 || flaw(found[k]) < flaw(found[kept])) kept = k;
     }
     if (kept < 0) return {};
     for (k = 0; k < count && !late; k++) if (found[k] === undefined) return {wait: true};
@@ -203,6 +204,13 @@
       });
     });
   }
+  // Kodik gives 720p at most: known without a request. What only Kodik has is marked and stays in every list, after all
+  // the rest: x — a voice-over, a site's entry {voice} or a studio's row.
+  function kodikVoice(v) { v.kodik = v.asked = true; v.quality = '720p'; return v; }
+  function kodikLast(list) {
+    function only(x) { return !!(x.voice || x).kodik; }
+    return list.filter(function (x) { return !only(x); }).concat(list.filter(only));
+  }
   // A Kodik serial or film page: its voice-overs (each its own serial/film page) and the episodes of
   // the one shown.
   function kodikPage(link, done) {
@@ -220,7 +228,7 @@
         if (seen[attr(o, 'data-id')]) return;
         seen[attr(o, 'data-id')] = true;
         var n = +o.getAttribute('value') || episodes.length + 1;
-        episodes.push({title: n + ' серія', number: n, link: KODIK + '/seria/' + attr(o, 'data-id') + '/' + attr(o, 'data-hash') + '/720p'});
+        episodes.push({title: n + ' серія', number: n, kodik: true, link: KODIK + '/seria/' + attr(o, 'data-id') + '/' + attr(o, 'data-hash') + '/720p'});
       });
       done(null, voices, episodes);
     });
@@ -464,12 +472,12 @@
   // Kodik voice-overs: episodes come from each voice-over's own Kodik page; a film is its page itself.
   function kodikVoices(voices, episodes) {
     return voices.map(function (v) {
-      return {title: v.title, subs: v.subs, load: function (ready) {
+      return kodikVoice({title: v.title, subs: v.subs, load: function (ready) {
         kodikPage(v.link, function (error, more, list) {
           if (error) return ready(error);
-          ready(null, list.length ? list : [{title: '1 серія', number: 1, link: v.link}]);
+          ready(null, list.length ? list : [{title: '1 серія', number: 1, kodik: true, link: v.link}]);
         });
-      }};
+      }});
     }).sort(bySubs);
   }
 
@@ -502,13 +510,15 @@
             if (error || !src || !/kodik/.test(src)) return slot(n + 1);
             kodikPage(src, function (error, voices, episodes) {
               if (error) return done(error);
-              done(null, voices.length ? kodikVoices(voices, episodes) : [{title: 'Kodik', subs: false, episodes: episodes}]);
+              done(null, voices.length ? kodikVoices(voices, episodes) : [kodikVoice({title: 'Kodik', subs: false, episodes: episodes})]);
             });
           });
         }(0));
       });
     },
     queries: function (n) { return [n.ru, n.en, n.romaji]; },
+    // It searches by aliases, but its results show only Russian names.
+    aliases: function (page) { return said((/itemprop="alternativeHeadline"[^>]*>([^<]+)/.exec(page) || [])[1]); },
     stream: function (episode, done) { kodikStream(episode.link, done); }
   };
 
@@ -541,7 +551,7 @@
     return list;
   }
   var PARLORATE = {
-    name: 'parlorate', title: 'YummyAnime · Parlorate', russian: true, search: YUMMY.search, queries: YUMMY.queries,
+    name: 'parlorate', title: 'YummyAnime · Parlorate', russian: true, search: YUMMY.search, queries: YUMMY.queries, aliases: YUMMY.aliases,
     voices: function (item, done) {
       request(item.id, function (error, page) {
         var id = !error && /data-player-anime-id="(\d+)"/.exec(page);
@@ -600,14 +610,14 @@
   }
   // One studio, one row in the voice menu: the sites spell it differently ("Glass Moon" / "Glassmoon (UA)",
   // "Дубляжная" / "ТО Дубляжная", "AniDUB" / "AniDub Online", "Творческая студия МИР" / "мир",
-  // "AniLiberty (AniLibria)" / "AniLibria"). Subtitles stay apart from the voice-over.
+  // "AniLiberty (AniLibria)" / "AniLibria" / "AniLibria.TV"). Subtitles stay apart from the voice-over.
   function voiceKey(title) {
     var t = String(title || '').toLowerCase(), subs = /субтитр|subtitles/.test(t);
     t = t.replace(/[|.]?\s*(?:субтитри|субтитры|субтитр\S*|subtitles)/g, ' ')
       .replace(/\([^)]*\)/g, ' ')
       .replace(/\b(?:ukr|ua)\b|укр\S*/g, ' ')
       .replace(/^\s*(?:то|тс|творческая студия|творча студія|студия|студія)\s+/, ' ')
-      .replace(/\s+(?:online|\.tv|tv)\s*$/, ' ')
+      .replace(/[\s.]+(?:online|tv)\s*$/, ' ')
       .replace(/[^a-zа-яіїєґё0-9]+/g, '');
     if (t === 'aniliberty') t = 'anilibria';
     return (subs ? 'sub:' : '') + t;
@@ -1430,10 +1440,12 @@
             // "Crunchyroll.Subtitles", "Kazoku Project|Субтитры": the site's own subtitle mark goes, ours stays.
             var shown = subs ? team.replace(/\s*[|.]?\s*(?:subtitles|субтитры|субтитри)\s*$/i, '') || team : team;
             var canCheck = top === 1080 || (top === 720 && own.some(animeBadHD));
-            voices.push({title: shown + (subs ? ' (субтитри)' : ''), team: team, subs: subs, uhd: canCheck ? uhd : '', quality: top ? qualityName(top) : '720p',
-              episodes: episodes.map(function (e) { return {title: e.title, number: e.number, id: e.id, team: team, own: top >= 1000}; })});
+            // Only the first episode is known here: of the others stream() learns whether they are Kodik's.
+            var kodik = !top && !uhd;
+            voices.push({title: shown + (subs ? ' (субтитри)' : ''), team: team, subs: subs, uhd: canCheck ? uhd : '', quality: top ? qualityName(top) : '720p', kodik: kodik,
+              episodes: episodes.map(function (e) { return {title: e.title, number: e.number, id: e.id, team: team, own: top >= 1000, kodik: kodik}; })});
           });
-          done(null, voices.sort(bySubs));
+          done(null, kodikLast(voices.sort(bySubs)));
         });
       });
     },
@@ -1448,6 +1460,7 @@
         var menu = {}, uhd = '', list = [];
         function fallback() {
           if (!kodik) return done('Немає сумісного відео цієї озвучки');
+          episode.kodik = true;
           kodikStream(kodik.src, function (error, url, q, native) { done(error, url, q, native); });
         }
         if (!own) return fallback();
@@ -1516,6 +1529,130 @@
   };
 
 
+  // AniLibria (now AniLiberty): the studio's own site with an open API and its own files up to 1080p, so its voice-over needs
+  // no Kodik. The addresses are given to the player as the API gives them. Its releases do not say which season they are:
+  // "… 2", "2nd Season", "… IV" say it as on the other sites; an arc's own name ("Квартал Красных Фонарей") is placed by
+  // when TMDB's seasons began, and "Часть 2" continues the numbers of its season's first part.
+  var libriaCards = {};   // the card a search is for, by its first query: only then the releases are placed
+  function libriaTitle(r) {
+    var n = r.name || {}, part = 1, mark = 1;
+    function text(s) { return String(s || '').replace(/&#0?39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/[<>]/g, '').trim(); }
+    var names = [text(n.main), text(n.english)], other = text(n.alternative);
+    if (other && other.indexOf(',') < 0) names.push(other);
+    var bare = names.map(function (s) {
+      var m = /[\s.,:(-]+(?:часть|part|cour)\s*(\d+)\)?$/i.exec(s) || /[\s.,:(-]+(\d+)(?:st|nd|rd|th)\s+cour\)?$/i.exec(s);
+      if (m) { part = Math.max(part, +m[1]); s = s.slice(0, m.index); }
+      m = /(\d+)(?:st|nd|rd|th)\s+season/i.exec(s) || /(?:тв|tv)-(\d)(?=\D*$)/i.exec(s);
+      // "Sousou no Frieren 2nd Season" is compared as "Sousou no Frieren 2".
+      if (m) { mark = Math.max(mark, +m[1]); s = s.replace(m[0], m[1]); }
+      return s;
+    });
+    return {title: names[0] || names[1], original: names[1], alt: names.slice(2), bare: bare, part: part, season: Math.max(mark, seasonMark(bare.slice(0, 2))),
+      year: +r.year || 0, quarter: ['winter', 'spring', 'summer', 'autumn'].indexOf(r.season && r.season.value), total: +r.episodes_total || 0,
+      type: r.type && r.type.value || '', film: !!r.type && r.type.value === 'MOVIE', id: String(r.id)};
+  }
+  // Which of TMDB's seasons a release is; 0 — not of this card.
+  function libriaSeason(t, n, taken) {
+    var own = [n.en, n.original, n.ru, n.romaji, n.uk].filter(Boolean), seasons = n.seasons || [];
+    function named(list) { return t.bare.some(function (r) { return list.some(function (x) { return r && plain(r) === plain(x); }); }); }
+    var exact = named(own), any = exact || named(n.all || []);
+    var near = any || t.bare.some(function (r) { return own.concat(n.all || []).some(function (x) { return sameName(r, x); }); });
+    // "Kimetsu no Yaiba: Yuukaku-hen" — but "Naruto: Shippuuden" too, so its date must agree with a season's.
+    var arc = !near && t.bare.some(function (r) { return own.some(function (x) { return r.toLowerCase().indexOf(x.toLowerCase() + ':') === 0; }); });
+    if (!near && !arc || !exact && (/^(OVA|OAD|SPECIAL)$/.test(t.type) || /нулевая серия|спецвыпуск|\bspecials?\b|\bova\b/i.test(t.title + ' ' + t.original))) return 0;
+    if (t.season > 1 && !exact) return near ? t.season : 0;
+    if (seasons.length < 2) {
+      var late = seasons[0] && t.year ? t.year - Math.floor(seasons[0].at) : 0;
+      return near && Math.abs(late) <= 1 ? 1 : 0;
+    }
+    // The whole show under its own name ("Наруто Ураганные хроники", 450 episodes) is counted from the first one.
+    if (exact && (!t.year || t.year === Math.floor(seasons[0].at))) return 1;
+    if (!t.year) return 0;
+    var from = t.year + Math.max(0, t.quarter) / 4, to = from + (t.quarter < 0 ? 1 : 0.25);
+    var begun = seasons.filter(function (s) { return s.at < to + 0.05; }), last = begun[begun.length - 1];
+    var fresh = begun.filter(function (s) { return s.at > from - 0.1 && !taken[s.number]; });
+    var s = fresh.filter(function (x) { return x.count === t.total; })[0] || !t.total && fresh[0] || last;
+    if (!s || to - s.at > 1.8 || taken[s.number] && !exact) return 0;
+    return arc && fresh.indexOf(s) < 0 && s.count !== t.total ? 0 : s.number;
+  }
+  function libriaTitles(list, n) {
+    if (!n.serial) return list.filter(function (t) { return t.type !== 'TV'; });
+    var taken = {}, out = [];
+    function weight(t) { return t.part * 4 + (t.total ? 0 : 2); }
+    list.filter(function (t) { return !t.film; }).map(function (t, i) { return {t: t, i: i}; })
+      .sort(function (a, b) { return weight(a.t) - weight(b.t) || a.i - b.i; }).forEach(function (x) {
+        var t = x.t, s;
+        if (t.part > 1) {
+          // The same name without "Часть 2".
+          var first = out.filter(function (o) { return o.bare.slice(0, 2).some(function (r, i) { return r && plain(r) === plain(t.bare[i]); }); })[0];
+          if (first) first.parts.push(t.id);
+          return;
+        }
+        s = libriaSeason(t, n, taken);
+        if (!s) return;
+        t.season = s;
+        taken[s] = true;
+        t.parts = [];
+        t.tmdb = !!(n.seasons && n.seasons.length);
+        out.push(t);
+      });
+    return out;
+  }
+  var ANILIBRIA = {
+    name: 'anilibria', title: 'AniLibria', api: 'https://anilibria.top/api/v1', russian: true,
+    search: function (query, done) {
+      var card = libriaCards[query], queries = card ? card.queries : [query], list = [], seen = {}, failed = null;
+      delete libriaCards[query];
+      (function next(i) {
+        if (failed || i >= queries.length) return done(failed, card ? libriaTitles(list, card.names) : list);
+        getJson(ANILIBRIA.api + '/app/search/releases?include=id,type.value,year,season.value,name,episodes_total&query=' + encodeURIComponent(queries[i]), function (error, data) {
+          failed = error;
+          (Array.isArray(data) ? data : []).forEach(function (r) { if (r && r.id && !seen[r.id]) { seen[r.id] = true; list.push(libriaTitle(r)); } });
+          next(i + 1);
+        });
+      }(0));
+    },
+    voices: function (item, done) {
+      var ids = [item.id].concat(item.parts || []), episodes = [], shift = 0;
+      function finish() {
+        episodes = inOrder(episodes);
+        if (!episodes.length) return done('серій ще немає');
+        done(null, [{title: 'AniLibria', subs: false, quality: episodes[0].rowQuality, asked: true, episodes: episodes}]);
+      }
+      (function next(i) {
+        if (i >= ids.length) return finish();
+        getJson(ANILIBRIA.api + '/anime/releases/' + ids[i] + '?include=id,episodes.ordinal,episodes.hls_1080,episodes.hls_720,episodes.hls_480', function (error, data) {
+          if (error) return i ? finish() : done(error);
+          var top = 0;
+          ((data && data.episodes) || []).forEach(function (e) {
+            var number = +e.ordinal, files = {}, best = 0;
+            if (!(number >= 0)) return;
+            if (number > top) top = number;
+            [1080, 720, 480].forEach(function (h) {
+              if (!/^https:\/\//.test(e['hls_' + h] || '')) return;
+              files[qualityName(h)] = e['hls_' + h];
+              best = best || h;
+            });
+            if (best) episodes.push({title: (number + shift) + ' серія', number: number + shift, files: files, rowQuality: qualityName(best)});
+          });
+          shift += Math.floor(top);
+          next(i + 1);
+        });
+      }(0));
+    },
+    // All the names go with the first query: the seasons are told apart only when all the releases are there.
+    queries: function (n) {
+      var queries = [n.romaji, n.en, n.ru || n.uk].filter(function (q, i, all) { return q && all.indexOf(q) === i; });
+      if (queries.length) libriaCards[queries[0]] = {names: n, queries: queries};
+      return queries.slice(0, 1);
+    },
+    stream: function (episode, done) {
+      var qualities = {};
+      Object.keys(episode.files).forEach(function (q) { qualities[q] = episode.files[q]; });
+      done(null, qualities[episode.rowQuality], qualities);
+    }
+  };
+
   // YummyAni (yummyani.me, Russian): the site's public API api.yani.tv lists every episode of every
   // voice-over with its player; Kodik and Aksor ones are taken.
   var YANI = {
@@ -1547,11 +1684,12 @@
           if (!e) { e = g.seen[number] = {title: number + ' серія', number: number}; g.episodes.push(e); }
           if (aksor) { if (!e.aksor) e.aksor = aksor[1]; } else if (!e.link) e.link = v.iframe_url;
         });
-        done(null, order.map(function (t) {
-          var g = groups[t];
+        done(null, kodikLast(order.map(function (t) {
+          var g = groups[t], v = {title: g.title, subs: g.subs, episodes: g.episodes}, other = false;
           g.episodes.sort(function (a, b) { return a.number - b.number; });
-          return {title: g.title, subs: g.subs, episodes: g.episodes};
-        }).sort(bySubs));
+          g.episodes.forEach(function (e) { if (e.aksor) other = true; else e.kodik = true; });
+          return other ? v : kodikVoice(v);
+        }).sort(bySubs)));
       });
     },
     queries: function (n) { return [n.ru, n.en, n.romaji]; },
@@ -2012,6 +2150,12 @@
     return out.filter(function (v) { return v.episodes.length; }).sort(bySubs);
   }
 
+  // Names written in one line: "Squid Game / Ojingeo geim", "Токкебі / Самотній та чудовий - Токебі".
+  function said(text) {
+    return String(text || '').replace(/&#0?39;|&rsquo;/g, "'").replace(/&amp;/g, '&').split(/\s+\/\s+/).map(function (s) { return s.trim(); }).filter(Boolean);
+  }
+  function firstOriginal(page) { return said((/class="foriginal"[^>]*>([^<]+)</.exec(page) || [])[1]); }
+
   // Eneyida (eneyida.tv, Ukrainian films and series): a DLE site whose player is HDVB (hdvbua.pro) — its
   // page holds the whole Playerjs playlist, and the streams are plain HLS that any origin may read.
   var ENEYIDA = {
@@ -2093,25 +2237,91 @@
         var out = [], seen = {};
         [].forEach.call(html(text).querySelectorAll('.cat-item'), function (item) {
           var a = item.querySelector('a.link-title[href]'), h = item.querySelector('.title h2'), href = a && a.getAttribute('href');
-          var slug = /^https:\/\/bambooua\.com\/(?:anime|cinema|dorama|lakorn|tv-show|lgbtq)\/\d+-([a-z0-9-]+)\.html$/.exec(href || '');
+          var slug = /^https:\/\/bambooua\.com\/(?!blog\/)([a-z-]+)\/\d+-([^\/?#]+)\.html$/.exec(href || ''), name;
           if (!slug || !h || seen[href]) return;
+          try { name = decodeURIComponent(slug[2]); } catch (e) { name = slug[2]; }
           seen[href] = true;
           // The address carries the English name ("the-summer-hikaru-died"); the search page shows no year.
-          out.push({title: (h.textContent || '').trim(), alt: [slug[1].replace(/-/g, ' ')], year: 0, season: 1, id: href});
+          out.push({title: (h.textContent || '').trim(), alt: [name.replace(/[-_]/g, ' ')], year: 0, season: 1, id: href,
+            drawn: slug[1] === 'anime' ? true : slug[1] === 'dorama' || slug[1] === 'lakorn' ? false : undefined});
         });
         done(null, out);
       });
     },
+    // "Оригінальна назва: Guardian: The Lonely and Great God / 쓸쓸하고 찬란하神 - 도깨비"
+    aliases: function (page) { return said((/Оригінальна назва:\s*<\/span>\s*<span[^>]*>([^<]+)</.exec(page) || [])[1]); },
+    // Its own player, or ASHDI's: a quarter of the dramas have only that one.
     voices: function (item, done) {
       request(item.id, function (error, page) {
         var list = !error && /\bplaylist\s*=\s*(\[.*\]);/.exec(page);
-        if (error || !list) return done(error || 'на сторінці немає плеєра');
-        done(null, playerjsVoices(list[1], 'BambooUA'));
+        if (error) return done(error);
+        if (list) return done(null, playerjsVoices(list[1], 'BambooUA'));
+        ashdiVoices(page, 'BambooUA', done);
       });
     },
     queries: function (n) { return [n.uk, n.en, n.romaji]; },
-    stream: function (episode, done) { hlsVariants(episode.file, done); }
+    stream: function (episode, done) { (/^https?:\/\/ashdi\.vip\//.test(episode.file) ? ashdiHls : hlsVariants)(episode.file, done); }
   };
+  // Kinotron (kinotron.tv: Ukrainian dramas, series, films): a DLE site whose title page holds an ASHDI player with all
+  // the seasons, as AnimeUA's. The search shows the Ukrainian name, the year it began and the kind; the original name is on the page.
+  var KINOTRON = {
+    name: 'kinotron', title: 'Kinotron', site: 'https://kinotron.tv',
+    search: function (query, done) {
+      request(KINOTRON.site + '/index.php?do=search', function (error, text) {
+        if (error) return done(error);
+        var out = [];
+        [].forEach.call(html(text).querySelectorAll('.th-item'), function (item) {
+          var a = item.querySelector('a.th-in[href]'), t = item.querySelector('.th-title'), s = item.querySelector('.th-subtitle'), names, kind;
+          if (!a || !t || !/^https:\/\/kinotron\.tv\/\d+-[^\/]+\.html$/.test(a.getAttribute('href'))) return;
+          names = said(t.textContent); kind = s ? s.textContent : '';
+          out.push({title: (t.textContent || '').trim(), alt: names, year: +((/(\d{4})/.exec(kind) || [0, 0])[1]), season: seasonOf(t.textContent), whole: !/сезон/i.test(t.textContent), id: a.getAttribute('href'),
+            drawn: /аніме|мульт/i.test(kind) ? true : /дорам/i.test(kind) ? false : undefined});
+        });
+        done(null, out);
+      }, 'do=search&subaction=search&story=' + encodeURIComponent(query));
+    },
+    aliases: firstOriginal,
+    voices: function (item, done) { request(item.id, function (error, page) { if (error) return done(error); ashdiVoices(page, 'Kinotron', done); }); },
+    queries: function (n) { return [n.uk, n.en, n.romaji]; },
+    stream: function (episode, done) { ashdiHls(episode.file, done); }
+  };
+  // doramma-klub.ru (dramas in Russian): of its players only Kodik's can be read here, 720p at most, so it is the last resort
+  // for the dramas nobody has in Ukrainian. The address ends with the year.
+  var DORAMMA = {
+    name: 'doramma', title: 'Doramma', site: 'https://doramma-klub.ru', russian: true,
+    search: function (query, done) {
+      request(DORAMMA.site + '/?s=' + encodeURIComponent(query), function (error, text) {
+        if (error) return done(error);
+        var out = [];
+        [].forEach.call(html(text).querySelectorAll('.articles-list .item'), function (item) {
+          var a = item.querySelector('a.h7[href]'), o = item.querySelector('.item-original'), at = /^https:\/\/doramma-klub\.ru\/[a-z0-9-]+?(?:-(\d{4}))?\/$/.exec(a && a.getAttribute('href') || '');
+          if (!at) return;
+          out.push({title: (a.textContent || '').trim(), alt: said(a.textContent).concat(said(o && o.textContent)), year: +at[1] || 0, season: seasonOf(a.textContent), drawn: false, id: at[0]});
+        });
+        // Another one of the same name may stand there without its year.
+        done(null, out.filter(function (t) { return t.year || !out.some(function (x) { return x.year; }); }));
+      });
+    },
+    voices: function (item, done) {
+      request(item.id, function (error, page) {
+        var link = !error && /data-iframe="(https:\/\/kodikplayer\.com\/(?:serial|seria|video)\/[^"]+)"/.exec(page);
+        if (error || !link) return done(error || 'на сторінці немає плеєра Kodik');
+        kodikPage(link[1].replace(/&amp;|&#0?38;/g, '&'), function (error, voices, episodes) {
+          if (error) return done(error);
+          done(null, voices.length ? kodikVoices(voices, episodes) : [kodikVoice({title: 'Kodik', subs: false, episodes: episodes.length ? episodes : [{title: '1 серія', number: 1, kodik: true, link: kodikUrl(link[1])}]})]);
+        });
+      });
+    },
+    // Only Asian films and series with living actors are there.
+    queries: function (n) { return n.drama ? [n.ru].concat((n.alts || []).filter(function (t) { return /[а-я]/i.test(t) && !/[іїєґ]/i.test(t); })).slice(0, 4) : []; },
+    stream: function (episode, done) { kodikStream(episode.link, done); }
+  };
+  // The ASHDI player of a site's page: its voice-overs, all the seasons (without "?transl=…", which leaves one of them).
+  function ashdiVoices(page, name, done) {
+    var player = /<iframe[^>]+\b(?:data-)?src=["'](https?:\/\/ashdi\.vip\/[^"']+)["']/.exec(page);
+    if (!player) return done('на сторінці немає плеєра ASHDI');
+    ashdiPlaylist(player[1], function (error, list) { if (error) done(error); else done(null, playerjsVoices(list, name)); });
+  }
   // AnimeUA (animeua.club: Ukrainian anime, many studios): a DLE site whose title page holds an ASHDI
   // player (voice-overs → seasons → episodes), played over http (see ashdiHttp). Its search shows only the
   // Ukrainian name: a later season is a separate title whose name ends with its number.
@@ -2252,6 +2462,7 @@
         done(null, out);
       }, 'do=search&subaction=search&story=' + encodeURIComponent(query));
     },
+    aliases: firstOriginal,
     voices: function (item, done) {
       request(item.id, function (error, page) {
         var player = !error && (/src="(https:\/\/tortuga\.tw\/embed\/\d+)"/.exec(page) || /src="(https:\/\/tortuga\.tw\/vod\/\d+)"/.exec(page));
@@ -2262,7 +2473,7 @@
         });
       });
     },
-    queries: function (n) { return [n.uk]; },
+    queries: function (n) { return [n.uk, n.en]; },
     stream: function (episode, done) { hlsVariants(episode.file, done); }
   };
   // Moviestape (moviestape.lat, Ukrainian films and series): a DLE site whose search shows only the
@@ -2287,6 +2498,8 @@
             if (!error) {
               MOVIESTAPE.pages[t.id] = page;
               t.year = +((/<h1[^>]*>[^<(]*\((\d{4})/.exec(page) || [0, 0])[1]);
+              t.whole = true;
+              t.original = said((/<h1[^>]*>[^<]*<\/h1>\s*<h3[^>]*>([^<]{2,120})<\/h3>/.exec(page) || [])[1])[0] || '';
             }
             if (!--left) done(null, found);
           });
@@ -2480,13 +2693,13 @@
     native: true,
     stream: function (episode, done) { done(null, episode.file, null); }
   };
-  // The order a title's site is chosen in: Ukrainian ones in 1080p first, the Russian ones (Kodik: 720p at most) last.
+  // The order a title's site is chosen in: Ukrainian ones in 1080p first, then the Russian ones, YummyAnime (nothing but Kodik) last.
   // Makhno (сервер Bandera, 404 з 09.12.2026) і UFDub (ufdub.com не відповідає) прибрано зі списку 09.12.2026;
   // їхній код лишився — повернути, дописавши назад у SOURCES, якщо оживуть.
   // UAFlix — після Eneyida/UASerials/Serialno: його не дивляться (переклад і озвучка найгірші), 18.12.2026.
-  var SOURCES = [ANITUBE, ANIMEON, MIKAI, ANIMEUA, ENEYIDA, UASERIALS, SERIALNO, UAFLIX, MOVIESTAPE, BAMBOO, UNIMAY, UFDUB, ANIMELIB, YUMMY, YANI];
+  var SOURCES = [ANITUBE, ANIMEON, MIKAI, ANIMEUA, ENEYIDA, UASERIALS, SERIALNO, UAFLIX, KINOTRON, MOVIESTAPE, BAMBOO, UNIMAY, UFDUB, ANILIBRIA, ANIMELIB, YANI, YUMMY, DORAMMA];
   var system = window.webOSSystem || window.PalmSystem;
-  if (system && system.identifier === 'com.claudespace.lampa2') SOURCES.push(PARLORATE);
+  if (system && system.identifier === 'com.claudespace.lampa2') SOURCES.splice(SOURCES.indexOf(YUMMY), 0, PARLORATE);
 
   // Sites search descriptions too, so a result counts only when one of its names matches the card's and its
   // year fits: a film within a year, a series from its first year on (later seasons come later).
@@ -2511,11 +2724,31 @@
     if (result.tmdb) return true;
     // A film is not a season of the series ("Магічна битва: 0 Фільм").
     if (result.film && movie.name) return false;
+    // An anime and a drama of one name ("True Beauty").
+    var kinds = movie.genre_ids || (movie.genres || []).map(function (g) { return g.id; });
+    if (result.drawn !== undefined && kinds.length && result.drawn !== kinds.indexOf(16) >= 0) return false;
     names = names || [movie.name || movie.title, movie.original_title, movie.original_name];
     var same = [result.title, result.original].concat(result.alt || []).some(function (r) { return names.some(function (n) { return sameName(r, n); }); });
+    return same && sameYear(result, movie);
+  }
+  function sameYear(result, movie) {
     var year = +String(movie.release_date || movie.first_air_date || '').slice(0, 4);
-    if (!same || !year || !result.year) return same;
+    if (!year || !result.year) return true;
     return movie.name ? result.year >= year - 1 && (!result.whole || result.year <= year + 1) : Math.abs(result.year - year) <= 1;
+  }
+
+  // A site may name a title its own way ("Незаплановане кохання" — Crash Landing on You): when none of its results is
+  // the card's, the original name is read from the pages of the first ones.
+  function readAliases(src, all, movie, names, done) {
+    var asked = !src.aliases || all.some(function (t) { return matches(t, movie, names); }) ? [] :
+      all.filter(function (t) { return sameYear(t, movie); }).slice(0, 4), left = asked.length;
+    if (!left) return done();
+    asked.forEach(function (t) {
+      request(t.id, function (error, page) {
+        if (!error) t.alt = (t.alt || []).concat(src.aliases(page));
+        if (!--left) done();
+      });
+    });
   }
 
   // The best quality a voice-over has, read from its first episode's stream (the qualities a source gives).
@@ -2552,7 +2785,7 @@
   function cardNames(movie, done) {
     var key = JSON.stringify([movie.source || 'tmdb', movie.name ? 'tv' : 'movie', movie.id, movie.name || movie.title, movie.original_name || movie.original_title]);
     if (namesCache[key]) return done(namesCache[key]);
-    var n = {uk: movie.name || movie.title, original: movie.original_title || movie.original_name, en: '', ru: '', romaji: '', all: [],
+    var n = {uk: movie.name || movie.title, original: movie.original_title || movie.original_name, en: '', ru: '', romaji: '', all: [], serial: !!movie.name, seasons: [],
       tmdb: movie.id && (!movie.source || movie.source === 'tmdb') ? (movie.name ? 'tv:' : 'movie:') + movie.id : ''};
     function finish() {
       n.all = [n.uk, n.original, n.en, n.ru, n.romaji].concat(n.alts || []).filter(function (t, i, a) { return t && a.indexOf(t) === i; });
@@ -2568,8 +2801,12 @@
         if (!plain(n.original) || !json || plain(json.original_name || json.original_title) !== plain(n.original)) return finish();
         n.tmdb = (movie.name ? 'tv:' : 'movie:') + movie.id;
       }
+      // When each season began, in years: 2024.5 is July 2024.
+      n.seasons = (json && json.seasons || []).filter(function (s) { return s.season_number > 0 && /^\d{4}-\d\d/.test(s.air_date || ''); })
+        .map(function (s) { return {number: s.season_number, at: +s.air_date.slice(0, 4) + (s.air_date.slice(5, 7) - 1) / 12, count: s.episode_count || 0}; });
       var alts = json && json.alternative_titles ? json.alternative_titles.results || json.alternative_titles.titles || [] : [];
       n.en = json && (json.name || json.title) || '';
+      n.drama = !!json && /^(ko|ja|zh|cn|th)$/.test(json.original_language) && !(json.genres || []).some(function (g) { return g.id === 16; });
       alts.forEach(function (a) {
         if (a.iso_3166_1 === 'RU' && !n.ru) n.ru = a.title;
         if (a.iso_3166_1 === 'JP' && /^[\x00-\x7f]+$/.test(a.title) && !n.romaji) n.romaji = a.title;
@@ -3236,6 +3473,8 @@
     var avail = {}, destroyed = false, manualSearch = false, allMode = !saved.one;
     // Chosen on the phone (lampa2/phone.js): only that site is read, the others when the viewer goes to the filters.
     var alone = !!object.csAlone && !!saved.source;
+    // A site on Kodik chosen by hand in "Сайт" stays, although the same voice-over is elsewhere in better quality.
+    var byHand = !!saved.kodik, shownAt = 0, leaving = 0;
 
     var scanOthers, scanTimer, refreshTimer, rowTimer, rowGeneration=0, rowBusy=false, rowScroll, rowVoice;
     function stopRows(){
@@ -3416,6 +3655,7 @@
       saved = all[movie.id] = {source: source.name, title: titles[titleIndex] && String(titles[titleIndex].id), voice: voices[voiceIndex] && voices[voiceIndex].title,
         season: voices[voiceIndex] && voices[voiceIndex].season};
       if (!allMode) saved.one = true;
+      if (byHand) saved.kodik = true;
       Lampa.Storage.set(CHOICE_KEY, all);
     }
 
@@ -3444,8 +3684,9 @@
       filter.onSearch = function (value) { _this.look(source, value); };
       filter.onSelect = function (type, a, b) {
         if (type === 'sort' && a.source === 'all') { allMode = true; remember(); _this.buildFilter(); }
-        else if (type === 'sort') { allMode = false; saved = {}; _this.look(SOURCES.filter(function (s) { return s.name === a.source; })[0] || source); }
+        else if (type === 'sort') { allMode = false; byHand = false; saved = {}; _this.look(SOURCES.filter(function (s) { return s.name === a.source; })[0] || source); }
         if (type === 'filter') {
+          byHand = false;
           if (a.stype === 'title') { titleIndex = b.index; titles.auto = false; voiceIndex = 0; saved.voice = ''; _this.loadVoices(); }
           if (a.stype === 'voice') { voiceIndex = b.index; remember(); _this.draw(); }
           // Another season keeps the voice-over when that season has it.
@@ -3492,10 +3733,10 @@
       var expanded=false, shown = false, found = [], next = 0, left = order.length, WORKERS = movie.csUhdPick ? 1 : alone ? first : 3;
       function show() {
         if (shown || destroyed || manualSearch) return;
-        var pick = openingSite(found, order.length, late || !!chosen || !movie.name);
+        var pick = openingSite(found, order.length, late || !!chosen);
         if (pick.wait && !lateTimer) lateTimer = setTimeout(function () { late = true; show(); }, 6000);
         if (pick.at === undefined) return;
-        shown = true; clearTimeout(lateTimer);
+        shown = true; shownAt = Date.now(); clearTimeout(lateTimer);
         source = order[pick.at];
         _this.useTitles(found[pick.at].titles, found[pick.at].index);
       }
@@ -3530,6 +3771,7 @@
           if (!found[i]) found[i] = null;
           show();
           avail[src.name] = state;
+          upgrade();
           if (i===0 && state.state!=='yes'){ expanded=true; if (alone && !destroyed) { alone=false; setTimeout(function () { worker(); worker(); }); } }
           if (src === PARLORATE && source === PARLORATE && state.list) queueAllPar(state.list);
           if (!destroyed) {
@@ -3558,7 +3800,8 @@
           }
           (function candidate(k) {
             probe(src, sorted[k], sure, function () {
-              found[i] = {titles: sure, index: sure.indexOf(sorted[k]), season: earliest(sorted[k]), russian: !!src.russian};
+              found[i] = {titles: sure, index: sure.indexOf(sorted[k]), season: movie.name ? earliest(sorted[k]) : 1, russian: !!src.russian,
+                kodik: (sorted[k].probedVoices || []).length > 0 && sorted[k].probedVoices.every(function (v) { return v.kodik; })};
               show();
             }, function (state) {
               if (state.state === 'yes') return settled(state);
@@ -3664,20 +3907,9 @@
         var seen = {}, all = [], failed = '', checkedOriginals = false;
         (function next(i) {
           if (i >= queries.length) {
-            // YummyAnime searches aliases, but its result rows show only Russian titles.
-            // Confirm the original title on the detail page before accepting a match.
-            if (!query && !checkedOriginals && (src === YUMMY || src === PARLORATE) && all.length &&
-                !all.some(function (t) { return matches(t, movie, n.all); })) {
+            if (!query && !checkedOriginals) {
               checkedOriginals = true;
-              var candidates = all.slice(0, 3), left = candidates.length;
-              candidates.forEach(function (t) {
-                request(t.id, function (error, page) {
-                  var alt = !error && /itemprop="alternativeHeadline"[^>]*>([^<]+)/.exec(page);
-                  if (alt) t.original = alt[1].trim();
-                  if (!--left) next(i);
-                });
-              });
-              return;
+              return readAliases(src, all, movie, n.all, function () { next(i); });
             }
             log(src.name + ' "' + queries.join('" "') + '": ' + all.length + ' results' + (failed ? ', ' + failed : ''));
             all.forEach(function (t, i) {
@@ -3786,8 +4018,8 @@
       // SOURCES order.
       var rank = {yes: 0, wait: 1, none: 2, error: 3, no: 4};
       function rankOf(s) { var a = avail[s.name]; return a ? rank[a.state] : 1; }
-      // Among those that have it, the better quality first; an unknown one (ASHDI, MP4: often 1080p) above 720p.
-      function height(s) { var a = avail[s.name]; return a && a.state === 'yes' ? qualityRank(a.quality) || 900 : 0; }
+      // Among those that have it, the better quality first; an unknown one (ASHDI, MP4: often 1080p) above 720p; Kodik alone last.
+      function height(s) { var a = avail[s.name]; return !a || a.state !== 'yes' ? 0 : a.list.every(function (v) { return v.kodik; }) ? 1 : qualityRank(a.quality) || 900; }
       var listed = SOURCES.map(function (s, i) { return {s: s, i: i}; }).sort(function (a, b) { return rankOf(a.s) - rankOf(b.s) || height(b.s) - height(a.s) || a.i - b.i; });
       // A Ukrainian flag by the sites that have the title in Ukrainian (all but the Russian ones). Lampa puts
       // the title into its template as HTML; a drawn box, since colour emoji are not to be relied on here.
@@ -3880,6 +4112,7 @@
         resolveLabel(voice.episodes[0],function(value){
           if(stopped)return;
           voice.quality=value;
+          if(voice.episodes[0].kodik)voice.kodik=true;
           cancelAnime = null;
           voice.uhdChecked = true;
           if (destroyed || generation !== animeMenu) return;
@@ -3910,7 +4143,8 @@
       checkAnimeRows(items);
     }
     // All sites' voice-overs of season S: [{src, title, voice}], best first (Ukrainian, then quality, then
-    // the SOURCES order; subtitles last). Sites with a title per season load that title's voice-overs once.
+    // the SOURCES order; subtitles last; what only Kodik has after all). Sites with a title per season load that title's
+    // voice-overs once. limit: how long they are waited for; 0 — only what is known, at once.
     function allSeasons() {
       var out = [];
       SOURCES.forEach(function (s) { var a = avail[s.name]; if (a && a.state === 'yes') (a.seasons.length ? a.seasons : [1]).forEach(function (n) { if (out.indexOf(n) < 0) out.push(n); }); });
@@ -3926,7 +4160,7 @@
         done(entries);
       });
     }
-    function gather(S, done) {
+    function gather(S, done, limit) {
       var out = [], left = 1, over = false;
       function finish() {
         if (over || --left) return;
@@ -3935,9 +4169,9 @@
           return (ruVoice(a) ? 1 : 0) - (ruVoice(b) ? 1 : 0) || (a.voice.subs ? 1 : 0) - (b.voice.subs ? 1 : 0) ||
             (qualityRank(avail[b.src.name].quality) || 900) - (qualityRank(avail[a.src.name].quality) || 900) || SOURCES.indexOf(a.src) - SOURCES.indexOf(b.src);
         });
-        done(out);
+        done(kodikLast(out));
       }
-      var timer = setTimeout(function () { left = 1; finish(); }, 12000);
+      var timer = limit === 0 ? 0 : setTimeout(function () { left = 1; finish(); }, limit || 12000);
       function add(src, title, list) {
         var seen = {};
         (list || []).forEach(function (v) {
@@ -3954,10 +4188,92 @@
         if (!t) return;
         if (t === a.first) return add(src, t, a.list);
         if (t.probedVoices) return add(src, t, t.probedVoices);
+        if (limit === 0) return;
         left++;
         src.voices(t, function (error, list) { if (!error && list) { t.probedVoices = list; add(src, t, list); } finish(); });
       });
       finish();
+    }
+    // One row per studio: the same voice-over of several sites, those on Kodik last in it, and such studios last of all.
+    function studios(entries) {
+      var rows = [], byKey = {};
+      entries.forEach(function (e) {
+        var k = voiceKey(e.voice.title), row = byKey[k], at = -1;
+        if (!row) rows.push(row = byKey[k] = {title: e.voice.title, key: k, entries: []});
+        row.entries.forEach(function (x, i) { if (x.src === e.src) at = i; });
+        if (at < 0) row.entries.push(e);
+        else if (row.entries[at].voice.kodik && !e.voice.kodik) row.entries[at] = e;
+      });
+      rows.forEach(function (row) { row.entries = kodikLast(row.entries); row.kodik = !!row.entries[0].voice.kodik; });
+      return kodikLast(rows);
+    }
+    // A voice-over's own quality once read. Until then its site's one, but not 4K: on AnimeON and the like
+    // that is one studio's picture, and the menu must not promise it for the others.
+    function entryQuality(e) {
+      if (e.src === PARLORATE) return parVoiceQuality(e.voice);
+      if (e.src === ANIMELIB && animeLabel(e.voice, true)) return animeLabel(e.voice, true);
+      if (e.voice.checking) return '…';
+      if (e.voice.quality || e.voice.asked) return e.voice.quality || '';
+      var q = avail[e.src.name].quality;
+      return q === '4K' ? '…' : q;
+    }
+    // Picking a voice starts the site with the best checked quality. Kodik only when nothing else has it, whatever it
+    // promises; a site shown "—" (no LG-compatible file) or whose stream did not open is after Kodik too.
+    // Equal quality keeps the list order. "Сайт" still switches by hand.
+    function entryRank(e) {
+      var q = entryQuality(e);
+      if (q === '—' || !q && e.voice.asked) return -1;
+      return e.voice.kodik ? 0 : 1 + (q === '…' && e.src !== ANIMELIB ? 900 : qualityRank(q));
+    }
+    function bestEntry(row) {
+      var best = row.entries[0], top = -9;
+      row.entries.forEach(function (e) { var r = entryRank(e); if (r > top) { top = r; best = e; } });
+      return best;
+    }
+    // The same studio's voice-over on another site, not from Kodik, with this episode (number) or with all of them; null if none is known.
+    function better(entries, voice, number) {
+      var key = voiceKey(voice.title);
+      if (key.replace('sub:', '').length < 2) return null;
+      var list = entries.filter(function (e) {
+        var eps = e.voice.episodes;
+        return voiceKey(e.voice.title) === key && entryRank(e) > 0 && (!eps || !movie.name || (number === undefined ? eps.length >= (voice.episodes || []).length :
+          eps.some(function (ep) { return +ep.number === +number && !ep.kodik; })));
+      });
+      return list.length ? bestEntry({entries: list}) : null;
+    }
+    // A remembered voice-over opens on Kodik at once and moves to a better site by itself, while the remote is untouched.
+    function upgrade() {
+      var voice = voices[voiceIndex];
+      if (destroyed || !allMode || alone || byHand || manualSearch || phoneStart || leaving && leaving === currentPlay || !voice || !voice.kodik || parLastKey > shownAt || Lampa.Player.opened() ||
+        Lampa.Activity.active().activity !== _this.activity || !_this.inActivity()) return;
+      gather(season(), function (entries) { var e = better(entries, voice); if (e) useEntry(e); }, 0);
+    }
+    // Before an episode starts from Kodik the same voice-over is looked for on the other sites; those still being asked get
+    // 6 s at most. Another studio is never taken instead. Nothing found, or it does not open: Kodik after all.
+    function leaveKodik(index) {
+      var voice = voices[voiceIndex], own = {src: source, title: titles[titleIndex], voice: voice}, number = movie.name ? voice.episodes[index].number : 0;
+      var S = season(), mine = leaving = ++currentPlay, here = _this.inActivity(), until = Date.now() + 6000, told = false, mode = allMode;
+      function start(e, anyway) {
+        allMode = !anyway || mode;
+        function back() { start(own, true); }
+        phoneStart = {voice: e.voice.title, source: e.src.name, season: S, episode: number, anyway: anyway, back: anyway ? null : back, done: function (why) { if (why && !anyway) back(); }};
+        useEntry(e);
+      }
+      function look(done, limit) {
+        gather(S, function (entries) {
+          if (mine === currentPlay && !destroyed && Lampa.Activity.active().activity === _this.activity && (!here || _this.inActivity())) done(better(entries, voice, number));
+        }, limit);
+      }
+      (function wait() {
+        if (scanOthers) scanOthers();
+        var asking = Date.now() < until && SOURCES.some(function (s) { return !avail[s.name] || avail[s.name].state === 'wait'; });
+        look(function (e) {
+          if (e && (!asking || entryRank(e) > 1000)) return start(e);
+          if (!asking) return look(function (e) { if (e) start(e); else _this.play(index, true); }, 4000);
+          if (!told) { told = true; Lampa.Noty.show('Шукаю цю озвучку в кращій якості…'); }
+          setTimeout(wait, 300);
+        }, 0);
+      }());
     }
     function useEntry(e) {
       source = e.src;
@@ -3976,7 +4292,7 @@
       voice.episodes.forEach(function (ep, i) { if (movie.name && +ep.number === +want.episode) at = i; });
       if (at < 0) return want.done('episode');
       want.done('');
-      _this.play(at);
+      _this.play(at, want.anyway, want.back);
     }
     // Once: Lampa makes this page anew from the same object (back from five pages deep, after 6 hours of sleep), and the episode started by itself.
     var phone = object.csPhone;
@@ -3994,7 +4310,9 @@
           gather(S, function (entries) {
             done(entries.map(function (e) {
               var site = avail[e.src.name].quality;
-              return {entry: e, title: e.voice.title, site: e.src.title, source: e.src.name, russian: !!ruVoice(e), subs: !!e.voice.subs,
+              // Read by a hidden player only while the menu is on the TV.
+              if (e.src === PARLORATE && !e.voice.quality) site = e.voice.episodes && e.voice.episodes[0] && parQuality(e.voice.episodes[0]) || 'до 1080p';
+              return {entry: e, title: e.voice.title, site: e.src.title, source: e.src.name, russian: !!ruVoice(e), subs: !!e.voice.subs, kodik: !!e.voice.kodik,
                 quality: e.voice.quality || (e.voice.asked || site === '4K' ? '' : site || ''), checked: !!(e.voice.quality || e.voice.asked),
                 episodes: (e.voice.episodes || []).map(function (ep) { return ep.number; })};
             }));
@@ -4006,7 +4324,8 @@
         },
         now: function () { return {source: source.name, voice: voices[voiceIndex] && voices[voiceIndex].title || '', season: season()}; },
         // entry: one from list(); without it the voice-over remembered for this card is started, and only that one.
-        start: function (entry, want) { phoneStart = want; if (entry) useEntry(entry); else phonePlay(); }
+        // want.kodik: a site on Kodik was chosen by hand there; otherwise the same voice-over from another site comes first.
+        start: function (entry, want) { phoneStart = want; if (!entry) return phonePlay(); byHand = !!want.kodik; useEntry(entry); }
       });
     }, 0);
     this.allButtons = function (sb, vb, now) {
@@ -4017,29 +4336,9 @@
       // "Сайт": where the chosen voice-over plays from; another site of the same voice-over is one press away.
       var wb = headButton('filter--cs-site', 'Сайт');
       wb.removeClass('hide').find('div').text(shortSite(source) + (q ? ' ' + q : '')).removeClass('hide');
-      // One row per studio: the same voice-over on several sites ("Amanogawa" on Mikai, AnimeUA, AnimeON)
-      // is one row; picking it asks "Звідки" when there is a choice.
       var key = voiceKey;
-      function studios(entries) {
-        var rows = [], byKey = {};
-        entries.forEach(function (e) {
-          var k = key(e.voice.title);
-          if (!byKey[k]) { byKey[k] = {title: e.voice.title, key: k, entries: []}; rows.push(byKey[k]); }
-          if (!byKey[k].entries.some(function (x) { return x.src === e.src; })) byKey[k].entries.push(e);
-        });
-        return rows;
-      }
-      // A voice-over's own quality once read. Until then its site's one, but not 4K: on AnimeON and the like
-      // that is one studio's picture, and the menu must not promise it for the others.
-      function entryQuality(e) {
-        if (e.src === PARLORATE) return parVoiceQuality(e.voice);
-        if (e.src === ANIMELIB && animeLabel(e.voice, true)) return animeLabel(e.voice, true);
-        if (e.voice.checking) return '…';
-        if (e.voice.quality || e.voice.asked) return e.voice.quality || '';
-        var q = avail[e.src.name].quality;
-        return q === '4K' ? '…' : q;
-      }
-      // Reads the first episode's quality of the Ukrainian voice-overs on screen, one at a time.
+      // Reads the first episode's quality of the voice-overs on screen, one at a time. Kodik's and AniLibria's are known
+      // without it, AnimeLib and Parlorate have checks of their own.
       where.check = checkEntries;
       function checkEntries(rows, paint) {
         var generation = animeMenu;
@@ -4052,7 +4351,7 @@
             var rect = nodes[i].getBoundingClientRect();
             if (rect.bottom <= 0 || rect.top >= window.innerHeight) return;
             found = row.entries.filter(function (e) {
-              return !e.src.russian && e.src !== PARLORATE && !e.voice.asked && !e.voice.quality && e.voice.episodes && e.voice.episodes[0];
+              return e.src !== ANIMELIB && e.src !== PARLORATE && !e.voice.asked && !e.voice.quality && e.voice.episodes && e.voice.episodes[0];
             })[0];
           });
           if (!found) return setTimeout(next, 900);
@@ -4070,23 +4369,13 @@
         var qq = entryQuality(e);
         return shortSite(e.src) + (qq ? ' ' + qq : '') + (e.src === ANIMELIB ? animeWhy(e.voice) : '');
       }
-      // Picking a voice starts the site with the best checked quality; a site shown "—" (no LG-compatible file)
-      // only when nothing else has it. Equal quality keeps the list order. "Сайт" still switches by hand.
-      function bestEntry(row) {
-        var best = row.entries[0], top = -9;
-        row.entries.forEach(function (e) {
-          var q = entryQuality(e);
-          var r = q === '—' ? -1 : q === '…' && e.src !== ANIMELIB ? 900 : qualityRank(q);
-          if (r > top) { top = r; best = e; }
-        });
-        return best;
-      }
       sb.off('hover:enter').on('hover:enter', function () {
         pick('Сезон', list.map(function (n) { return {title: 'Сезон ' + n, selected: n === S, season: n}; }), function (a) {
           collect(a.season, function (entries) {
             if (!entries.length) return Lampa.Noty.show('Сезон ' + a.season + ': озвучок не знайдено');
-            var same = entries.filter(function (e) { return now && key(e.voice.title) === key(now.title); })[0];
-            useEntry(same || entries[0]);
+            var same = entries.filter(function (e) { return now && key(e.voice.title) === key(now.title); });
+            byHand = false;
+            useEntry(same.length ? bestEntry({entries: same}) : entries[0]);
           }, true);
         });
       });
@@ -4109,6 +4398,7 @@
             function subtitle() { return row.entries.map(where).join(' · '); }
             return {title: row.title + (row.entries.every(ruVoice) ? ' (рос.)' : UA_FLAG), subtitle: subtitle(), animeVoice: anime && anime.voice, animeSubtitle: subtitle, selected: !!now && key(now.title) === row.key, row: row};
           }), function (a) {
+            byHand = false;
             useEntry(bestEntry(a.row));
           });
           checkEntries(rows, updateVoices);
@@ -4125,7 +4415,7 @@
             function subtitle() { return where(e).replace(shortSite(e.src), '').trim() || 'якість невідома'; }
             return {title: e.src.title, subtitle: subtitle(), animeVoice: e.src === ANIMELIB ? e.voice : null,
               animeSubtitle: subtitle, selected: e.src === source, entry: e};
-          }), function (b) { useEntry(b.entry); });
+          }), function (b) { byHand = !!b.entry.voice.kodik; useEntry(b.entry); });
           where.check(row.entries.map(function (e) { return {entries: [e]}; }), function () {
             $('.selectbox-item').each(function (i) {
               if (row.entries[i] && row.entries[i].src !== ANIMELIB) $(this).find('.selectbox-item__subtitle').text(where(row.entries[i]).replace(shortSite(row.entries[i].src), '').trim() || 'якість невідома');
@@ -4301,7 +4591,7 @@
           var date = e.air_date ? e.air_date.split('-').reverse().join('.') : '';
           var item = Lampa.Template.get('cs_anitube_item', {
             title: episode.title, name: e.name && !/^(серія|епізод|episode)\s*\d+$/i.test(e.name) ? e.name : '',
-            info: label(voice), time: [e.runtime ? e.runtime + ' хв' : '', date].filter(Boolean).join(' · '), quality: episode.mix ? '4K' : source === UNIMAY ? episode.rowQuality : separate10GU && index ? episode.rowQuality || '' : source === PARLORATE ? parQuality(episode) : source === ANIMELIB ? (episode.lgQuality || '') : voice.quality || ''
+            info: label(voice), time: [e.runtime ? e.runtime + ' хв' : '', date].filter(Boolean).join(' · '), quality: episode.mix ? '4K' : source === UNIMAY || source === ANILIBRIA ? episode.rowQuality : separate10GU && index ? episode.rowQuality || '' : source === PARLORATE ? parQuality(episode) : source === ANIMELIB ? (episode.lgQuality || '') : voice.quality || ''
           });
           var img = item.find('img')[0], src = e.still_path ? Lampa.TMDB.image('t/p/w300' + e.still_path) : episode.poster || still;
           if (src) {
@@ -4334,8 +4624,10 @@
         if (phoneStart) phonePlay();
         if(source===ANIMELIB)startRows(voice);
         if (source === PARLORATE) { queuePar(voice.episodes[0]); queueAllPar(voices); }
-        if (source !== PARLORATE && voice.quality === undefined) {
-          voice.quality = '';
+        // Kodik's 720p is a promise (it may be 480p): of the voice-over that is open it is read.
+        if (source !== PARLORATE && (voice.quality === undefined || voice.kodik && source !== ANIMELIB && !voice.read)) {
+          voice.read = true;
+          voice.quality = voice.quality || '';
           qualityOf(source, voice.episodes[0], function (label) {
             voice.quality = label; voice.asked = true;
             if (!destroyed && voices[voiceIndex] === voice && label && label !== (avail[source.name] || {}).quality) _this.buildFilter();
@@ -4402,8 +4694,10 @@
         stopMeter=null;
       };
     }
-    this.play = function (index) {
+    // anyway: from Kodik too, nothing better is known; back: what to do when there is no stream.
+    this.play = function (index, anyway, back) {
       var voice = voices[voiceIndex], src = source;
+      if (voice.episodes[index].kodik && !anyway && !byHand && !manualSearch) return leaveKodik(index);
       var playRequest=++currentPlay; clearTimeout(rowTimer);
       // The menu or another page opened while the stream is looked for: the video must not jump out over it.
       var here=_this.inActivity();
@@ -4436,12 +4730,36 @@
         });
         return;
       }
+      // An episode that this site has only on Kodik (the first ones may be on Aksor, or AnimeLib tells it only now) is taken
+      // from another site known to have the same voice-over.
+      var S = season();
+      function elsewhere(episode) {
+        var e = null;
+        if (!byHand && !manualSearch) gather(S, function (entries) {
+          e = better(entries.filter(function (x) { return x.src !== src && x.src !== PARLORATE && x.voice.episodes; }), voice, movie.name ? episode.number : 0);
+        }, 0);
+        return e && {src: e.src, voice: e.voice, title: e.title, episode: e.voice.episodes.filter(function (ep) { return !movie.name || +ep.number === +episode.number; })[0]};
+      }
       // The best quality first; the others go to Lampa's quality menu.
       function stream(episode, call) {
-        src.stream(episode, function (error, url, qualities, native) {
-          if (error || !url) log('no stream: ' + (error || 'no url'));
-          call(url || '', error, highMenu(src, voice, url, qualities), native);
-        });
+        var knew = episode.kodik, own = {src: src, voice: voice, episode: episode};
+        (function from(x) {
+          x.src.stream(x.episode, function (error, url, qualities, native) {
+            if (error || !url) log('no stream: ' + (error || 'no url'));
+            if (x !== own && (error || !url)) return from(own);
+            var other = x === own && !knew && episode.kodik && elsewhere(episode);
+            knew = true;
+            if (other) return from(other);
+            call(url || '', error, highMenu(x.src, x.voice, url, qualities), native, x);
+          });
+        }(knew && elsewhere(episode) || own));
+      }
+      // What the player and the phone are told of an episode: its engine, and the site if it is another one.
+      function placed(cell, x, native) {
+        if (x.src === ANIMELIB || x.src !== src) cell.hls_type = native || x.src.native && x.src !== ANIMELIB ? 'native' : 'hlsjs';
+        else if (native) cell.hls_type = 'native';
+        if (x.src === src) return;
+        cell.csEpisode.source = x.src.name; cell.csEpisode.voice = x.voice.title; cell.csEpisode.page = String(x.title.id);
       }
       // Tells our helper which second of an Aksor episode comes first: it fetches that piece ahead.
       function ahead(url, qualities, cell) {
@@ -4478,18 +4796,19 @@
         // Lampa keeps the watch progress under the same key online plugins use, and the rows show it.
         try { cell.timeline = place(episode.number); } catch (error) {}
         // An ASHDI episode (UAFlix) goes to the TV's own player: hls.js could not read it.
-        cell.url = function (call) { var from = Lampa.Player.playdata && Lampa.Player.playdata(); stream(episode, function (url, error, qualities, native) { if (from && Lampa.Player.playdata() !== from) return log('left before the next episode'); if (!url) { Lampa.Noty.show('Не вдалося отримати відео цієї серії' + (error ? ': ' + error : '')); return Lampa.Player.close(); } url = ahead(url, qualities, cell); cell.url = url; if (qualities) cell.quality = qualities; if(src===ANIMELIB)cell.hls_type=native?'native':'hlsjs';else if (native) cell.hls_type = 'native'; log('next ' + src.name + ' ' + cell.title); mixSoon(voice, voice.episodes[voice.episodes.indexOf(episode) + 1], 25000); mixGuard(url); call(); }); };
+        cell.url = function (call) { var from = Lampa.Player.playdata && Lampa.Player.playdata(); stream(episode, function (url, error, qualities, native, at) { if (from && Lampa.Player.playdata() !== from) return log('left before the next episode'); if (!url) { Lampa.Noty.show('Не вдалося отримати відео цієї серії' + (error ? ': ' + error : '')); return Lampa.Player.close(); } url = ahead(url, qualities, cell); cell.url = url; if (qualities) cell.quality = qualities; placed(cell, at, native); log('next ' + at.src.name + ' ' + cell.title); mixSoon(voice, voice.episodes[voice.episodes.indexOf(episode) + 1], 25000); mixGuard(url); call(); }); };
         return cell;
       });
-      stream(voice.episodes[index], function (url, error, qualities, native) {
+      stream(voice.episodes[index], function (url, error, qualities, native, at) {
         if(destroyed||voices[voiceIndex]!==voice||playRequest!==currentPlay)return;
         if(left())return log('left before the start');
+        if (!url && back) return back();
         if (!url) return Lampa.Noty.show('Не вдалося отримати відео цієї серії' + (error ? ': ' + error : ''));
         url = ahead(url, qualities, playlist[index]);
         playlist[index].url = url;
-        if(src===ANIMELIB)playlist[index].hls_type=native?'native':'hlsjs';else if (native) playlist[index].hls_type = 'native';
+        placed(playlist[index], at, native);
         if (qualities) playlist[index].quality = qualities;
-        log('play ' + src.name + ' ' + playlist[index].title + ' ' + url);
+        log('play ' + at.src.name + ' ' + playlist[index].title + ' ' + url);
         if(index===0&&src===ANIMELIB&&qualities&&qualities['4K']===url&&titles[titleIndex]){
           confirmPlayback(movie,voice.title,titles[titleIndex].id,url);
         }
@@ -4613,7 +4932,7 @@
     } catch (error) { log('button ' + error); }
   }
   // For checks from the PC in our own browser (the same engine and network rules as Lampa).
-  window.claudespaceAnitubeApi = {release:'2026.12.24',plain: plain, ruVoice: ruVoice, qualityOf: qualityOf,qualityRank: qualityRank, tvOnly: TV_ONLY, otherShow: OTHER_SHOW,scenery: scenery,localQuality:4,voiceKey: voiceKey, sources: SOURCES, matches: matches, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
+  window.claudespaceAnitubeApi = {release:'2026.12.26',plain: plain, ruVoice: ruVoice, qualityOf: qualityOf,qualityRank: qualityRank, tvOnly: TV_ONLY, otherShow: OTHER_SHOW,scenery: scenery,localQuality:4,voiceKey: voiceKey, sources: SOURCES, matches: matches, readAliases: readAliases, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
   function init() {
     try { animelibCheck(); setInterval(animelibCheck, 60000); } catch (e) {}
     // Lampa's settings: "Кіно UA" → sign in to AnimeLib (its login page has a bot check, ALTCHA, so it
