@@ -1918,6 +1918,38 @@
     var id = (/\/mix\/(\d+)\/index/.exec(url) || [])[1];
     if (id && mixes[id]) rememberMix(id, {e: mixes[id].e, p: mixes[id].p, ms: 9999});
   }
+  // Which entry of the menu of qualities is on: the one chosen or started by its address, else the one of the picture's size.
+  function qualityOn(work, video) {
+    var q = work && work.quality, was = work && work.quality_switched, found = '', near = 0;
+    if (!q || typeof q !== 'object' || Array.isArray(q)) return '';
+    function at(name) { return q[name] && typeof q[name] === 'object' ? q[name].url : q[name]; }
+    if (was && at(was) && at(was) === work.url) return was;
+    Object.keys(q).forEach(function (name) { if (!found && at(name) && at(name) === work.url) found = name; });
+    if (found || was && at(was)) return found || was;
+    var w = video && video.videoWidth || 0, h = video && video.videoHeight || 0, size = Math.max(Math.min(w, h), Math.round(Math.max(w, h) * 9 / 16));
+    if (size) Object.keys(q).forEach(function (name) {
+      var n = /4k/i.test(name) ? 2160 : +(/(\d{3,4})/.exec(name) || [])[1] || 0, off = Math.abs(n - size) / size;
+      if (n && off < 0.2 && (!found || off < near)) { found = name; near = off; }
+    });
+    return found;
+  }
+  // Lampa ticks the quality whose name is on the button, and the button has the real size of the picture (see meter): nothing was ticked.
+  // For the moment the menu is made the button says the name.
+  function tickQuality() {
+    var b = Lampa.PlayerPanel && Lampa.PlayerPanel.render && Lampa.PlayerPanel.render(), l, real = null;
+    b = b && b.find && b.find('.player-panel__quality');
+    l = b && b[0] && $._data && ($._data(b[0], 'events') || {})['hover:enter'];
+    if (!l || !l.length) return;
+    b.on('hover:enter', function () {
+      var name = Lampa.Player.opened() && qualityOn(Lampa.Player.playdata(), Lampa.PlayerVideo.video());
+      real = null;
+      if (!name) return;
+      real = b.text();
+      b.text(Lampa.Utils.qualityToText ? Lampa.Utils.qualityToText(name) : name);
+    });
+    l.unshift(l.pop());
+    b.on('hover:enter', function () { if (real !== null) b.text(real); real = null; });
+  }
   var mixGuardTimer;
   function mixGuard(url) {
     if (mixGuardTimer) clearInterval(mixGuardTimer);
@@ -2947,7 +2979,9 @@
   // the players of AniTube and Parlorate its headers). Nothing changes on the screen. tell(rows, done) is called again as more
   // is learnt; "number" is the episode wanted. Returns a function that stops it.
   function studiosFor(movie, S, number, tell) {
-    var over = false, order = [ANIMELIB, PARLORATE, ANITUBE], left = order.length, out = {}, serial = !!movie.name;
+    // The Russian players and AniTube are for what is drawn; UAFlix gives its video to the helper only, the phone does not see how sharp it is.
+    var drawn = (movie.genre_ids || (movie.genres || []).map(function (g) { return g.id; })).indexOf(16) >= 0;
+    var over = false, order = drawn ? [ANIMELIB, PARLORATE, ANITUBE, UAFLIX] : [UAFLIX], left = order.length, out = {}, serial = !!movie.name;
     function say() { if (!over) tell(order.reduce(function (all, s) { return all.concat(out[s.name] || []); }, []), !left); }
     function one(src, names) {
       var all = [], asked = src.queries(names).filter(function (q, i, a) { return q && a.indexOf(q) === i; });
@@ -5298,6 +5332,7 @@
     Lampa.Listener.follow('full', addButton);
     addUHD();
     if (window.addEventListener) crashNote();
+    try { tickQuality(); } catch (e) { log('no tick in the qualities: ' + e.message); }
     log('loaded native-animelib-v1');
     // hls.js may keep up to ten minutes of video ahead; the TV has 860 MB for everything and closes Lampa when
     // they run out.
