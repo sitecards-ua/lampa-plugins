@@ -4356,7 +4356,7 @@
     function remember() {
       var all = Lampa.Storage.get(CHOICE_KEY, '{}') || {};
       saved = all[movie.id] = {source: source.name, title: titles[titleIndex] && String(titles[titleIndex].id), voice: voices[voiceIndex] && voices[voiceIndex].title,
-        season: voices[voiceIndex] && voices[voiceIndex].season};
+        season: voices[voiceIndex] && voices[voiceIndex].season || movie.name && titles[titleIndex] && titles[titleIndex].season || undefined};
       if (!allMode) saved.one = true;
       if (byHand) saved.kodik = true;
       Lampa.Storage.set(CHOICE_KEY, all);
@@ -4497,9 +4497,11 @@
           if (!sure.length) return settled({state: failed ? 'error' : 'no', error: failed});
           var sorted = sortTitles(sure);
           if (src === chosen) {
-            for (var j = 0; j < sorted.length; j++) {
-              if (String(sorted[j].id) === saved.title) { sorted.unshift(sorted.splice(j, 1)[0]); break; }
-            }
+            // Without its page (the phone knows only the season): the first title of that season.
+            var at = -1;
+            for (var j = 0; j < sorted.length; j++) if (String(sorted[j].id) === saved.title) { at = j; break; }
+            for (j = 0; at < 0 && saved.season > 1 && j < sorted.length; j++) if (sorted[j].season === saved.season) at = j;
+            if (at > 0) sorted.unshift(sorted.splice(at, 1)[0]);
           }
           (function candidate(k) {
             probe(src, sorted[k], sure, function () {
@@ -4698,7 +4700,7 @@
         voices.forEach(function (v, n) {
           if (found || (source===ANIMELIB && saved.team ? v.team!==saved.team : v.title!==saved.voice)) return;
           voiceIndex = n;
-          found = !saved.season || v.season === saved.season;
+          found = !saved.season || !v.season || v.season === saved.season;
         });
         if (!saved.voice) voiceIndex = firstVoice(voices);
         _this.buildFilter();
