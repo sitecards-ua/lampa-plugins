@@ -1687,7 +1687,7 @@
       getJson(YANI.api + '/search?q=' + encodeURIComponent(query) + '&limit=20', function (error, data) {
         if (error) return done(error);
         done(null, ((data && data.response) || []).map(function (a) {
-          return {title: a.title, year: a.year || 0, season: seasonMark([a.title]), film: {movie: true, tv: false}[a.type && a.type.alias], id: a.anime_id};
+          return {title: a.title, year: a.year || 0, season: seasonMark([a.title]), film: {movie: true, tv: false}[a.type && a.type.alias], drawn: true, id: a.anime_id};
         }));
       }, 'ru');
     },
@@ -2281,7 +2281,8 @@
         if (!file) return done('HDVB не дав відео');
         // "Переклад: багатоголосий закадровий | 2+2" on UASerials' page: with one voice-over it is the very one.
         var dub = /<span>Переклад:<\/span>\s*<span[^>]*>([^<]{3,90})</.exec(text), list = playerjsVoices(file[1], name);
-        if (dub && list.length === 1) list[0].dub = dub[1].replace('дубряж', 'дубляж').replace(/\s*\|\s*/g, ', ').trim();
+        if (list.length === 1) heard(list, name, text);
+        if (dub && list.length === 1 && list[0].title === name) list[0].dub = dub[1].replace('дубряж', 'дубляж').replace(/\s*\|\s*/g, ', ').trim();
         done(null, list);
       });
     }
@@ -2363,9 +2364,9 @@
   // A player that names no studio: its voice-over is called as the page says ("Le Doyen | Дубляж", "LeDoyen # DUB", "професійний
   // дубльований"), not by the site. One studio is then one row, however many sites have it.
   function heard(list, name, page) {
-    var said = /(?:Озвучення|Звук):?\s*(?:<\/?[^>]+>\s*)*([^<]{3,90})</.exec(page), kind = '', studio = '';
+    var said = /(?:Озвучення|Звук|Переклад):?\s*(?:<\/?[^>]+>\s*)*([^<]{3,90})</.exec(page), kind = '', studio = '';
     if (!said || list.some(function (v) { return v.title !== name; })) return list;
-    said[1].replace(/&amp;/g, '&').replace(/&#0?39;|&rsquo;/g, "'").split('+')[0].split(/\s*[|#]\s*/).forEach(function (t) {
+    said[1].replace(/&amp;/g, '&').replace(/&#0?39;|&rsquo;/g, "'").replace(/(\d)\+(?=\d)/g, '$1\u0001').split('+')[0].replace(/\u0001/g, '+').split(/\s*[|#]\s*/).forEach(function (t) {
       t = t.trim();
       var k = /дубл|дубляж|^dub$/i.test(t) ? 'Дубляж' : /багатогол|^mvo$/i.test(t) ? 'Багатоголосий' : /двогол|^dvo$/i.test(t) ? 'Двоголосий' : /одногол|^avo$/i.test(t) ? 'Одноголосий' : /закадр|голос|субтитр|оригінал/i.test(t) ? ' ' : '';
       if (k) kind = kind || k.trim(); else studio = studio || t.replace(/^(?:студія|студия)\s+/i, '').split(/\s*,\s*/)[0];
@@ -2615,41 +2616,77 @@
   };
   // Mikai (mikai.me, Ukrainian anime): its JSON API (any origin) lists each title's voice-over teams with
   // their players' episodes. Its MOON pages refuse to load here, so each episode's Tortuga page is taken.
+  // Mikai has the parts of one season as titles of their own, each from episode 1: "Атака титанів: Фінальний сезон" (no number at all),
+  // "… (сезон 4, частина 2)", "… (сезон 4, частина 3-4)". They are put into the first one ("rest"), what came before is added to their numbers.
+  function seasonParts(list) {
+    list.forEach(function (t) {
+      var m = /частина\s*(\d)|(\d)\s*частина/i.exec(t.title || '');
+      t.part = m ? +(m[1] || m[2]) : 1;
+      // "Шпигун та сім’я" and "Сім'я шпигуна / … (сезон 1, частина 2)" are one by the other names: "SPY x FAMILY" and "SPY x FAMILY Cour 2".
+      t.stems = String(t.title || '').split(' / ').concat(t.original, t.alt).map(function (n) {
+        return plain(String(n || '').replace(/\([^)]*\)/g, ' ').replace(/[-–:]?\s*\d+\s*сезон.*|[-–:.]?\s*\d*\s*частина.*|\b(?:season|part|cour) \d.*|\d(?:nd|rd|th) season.*/i, ''));
+      }).filter(Boolean);
+    });
+    // A film or an OVA is no part of a season.
+    function kin(a, b) { return !/movie|ova/.test(a.format + b.format) && a.stems.some(function (n) { return b.stems.indexOf(n) >= 0; }); }
+    list.forEach(function (t) {
+      if (t.season === 1 && t.part === 1 && /фінальний сезон\s*$/i.test(t.title || '')) list.forEach(function (o) { if (o.part > 1 && /фінальний сезон/i.test(o.title || '') && kin(o, t)) t.season = o.season; });
+    });
+    return list.filter(function (t) {
+      var sum = 0, p, had, first;
+      for (p = 1; p < t.part; p++) {
+        had = list.filter(function (o) { return o.season === t.season && o.part === p && o.length && kin(o, t); })[0];
+        if (!had) return true;   // how many came before is not known: left as the site has it
+        first = first || had;
+        sum += had.length;
+      }
+      if (!first) return true;
+      t.before = sum;
+      (first.rest = first.rest || []).push(t);
+      return false;
+    });
+  }
   var MIKAI = {
     name: 'mikai', title: 'Mikai', api: 'https://api.mikai.me/v1',
     search: function (query, done) {
       getJson(MIKAI.api + '/anime/search?name=' + encodeURIComponent(query), function (error, data) {
         if (error) return done(error);
-        done(null, ((data && data.result) || []).map(function (a) {
+        done(null, seasonParts(((data && data.result) || []).map(function (a) {
           var n = (a.details && a.details.names) || {}, en = n.nameEnglish || '', native = n.nameNative || '';
           // "Фрірен 2" is "… 2nd Season" / "… Season 2" in its other names.
           var s = /season (\d+)/i.exec(en) || /(\d+)(?:st|nd|rd|th) season/i.exec(native) || /season (\d+)/i.exec(native);
-          return {title: n.name || en || native, original: native, alt: [en], year: a.year || 0, season: s ? +s[1] : seasonOf(n.name), id: a.id};
-        }));
+          return {title: n.name || en || native, original: native, alt: [en], year: a.year || 0, season: s ? +s[1] : seasonOf(n.name), id: a.id,
+            format: a.format || '', length: ((a.details && a.details.episodesInformation) || {}).episodes || 0};
+        })));
       });
     },
     voices: function (item, done) {
-      getJson(MIKAI.api + '/anime/' + item.id, function (error, data) {
-        if (error) return done(error);
-        var list = [], seen = {};
-        (((data && data.result) || {}).players || []).forEach(function (p) {
-          function provider(pattern) { return (p.providers || []).filter(function (v) { return pattern.test(v.name) && v.episodes && v.episodes.length; })[0]; }
-          // Prefer Tortuga per episode, then fill gaps with ASHDI (the TV's own player).
-          var tortuga = provider(/^tortuga/i), ashdi = provider(/^ashdi/i);
-          var team = ((p.team && p.team.name) || 'Mikai') + (p.isSubs ? ' (субтитри)' : '');
-          if ((!tortuga && !ashdi) || seen[team]) return;
-          seen[team] = true;
-          var episodes = [];
-          [tortuga, ashdi].forEach(function (player) {
-            if (!player) return;
-            player.episodes.forEach(function (e) {
-              if (e.playLink) episodes.push({title: e.number + ' серія', number: e.number, page: e.playLink, ashdi: player === ashdi});
+      var list = [], by = {}, parts = [item].concat(item.rest || []);
+      (function next(i) {
+        if (i >= parts.length) return done(null, list.filter(function (v) { v.episodes = inOrder(v.episodes); return v.episodes.length; }).sort(bySubs));
+        getJson(MIKAI.api + '/anime/' + parts[i].id, function (error, data) {
+          if (error && !i) return done(error);
+          var seen = {};
+          (!error && data && data.result && data.result.players || []).forEach(function (p) {
+            function provider(pattern) { return (p.providers || []).filter(function (v) { return pattern.test(v.name) && v.episodes && v.episodes.length; })[0]; }
+            // Prefer Tortuga per episode, then fill gaps with ASHDI (the TV's own player).
+            var tortuga = provider(/^tortuga/i), ashdi = provider(/^ashdi/i);
+            var team = ((p.team && p.team.name) || 'Mikai') + (p.isSubs ? ' (субтитри)' : '');
+            if ((!tortuga && !ashdi) || seen[team]) return;
+            seen[team] = true;
+            if (!by[team]) list.push(by[team] = {title: team, subs: !!p.isSubs, episodes: []});
+            [tortuga, ashdi].forEach(function (player) {
+              if (!player) return;
+              player.episodes.forEach(function (e) {
+                var number = +e.number + (parts[i].before || 0);
+                // A part has a trailer or a recap after its last one: it is not the first of the next part.
+                if (e.playLink && !(parts.length > 1 && i < parts.length - 1 && +e.number > parts[i].length)) by[team].episodes.push({title: number + ' серія', number: number, page: e.playLink, ashdi: player === ashdi});
+              });
             });
           });
-          if (episodes.length) list.push({title: team, subs: !!p.isSubs, episodes: inOrder(episodes)});
+          next(i + 1);
         });
-        done(null, list.sort(bySubs));
-      });
+      }(0));
     },
     queries: function (n) { return [n.uk, n.en, n.romaji]; },
     stream: function (episode, done) {
