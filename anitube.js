@@ -816,13 +816,13 @@
     'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u', 'ф': 'f', 'х': 'h', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'sch', 'ъ': '', 'ы': 'i', 'ь': '', 'э': 'e', 'ю': 'iu', 'я': 'ia'};
   // What no rule of spelling tells. "Inari"/"InariDuB", "FanVoxUA"/"FanWoxUA", "НЗП"/"НеЗупиняйПродакшн", "AMC"/"АМС" and Bamboo stand under the same titles
   // with as many episodes, one name on some sites and the other on the rest, never both on one (looked at 26.12.2026).
-  var SAME_STUDIO = {aniliberty: 'anilibria', inaridub: 'inari', fanwoxua: 'fanvoxua', fanvox: 'fanvoxua', fanwox: 'fanvoxua', rabotagolosom: 'robotagolosom', klankaizoku: 'clankaizoku', bambooanime: 'bambooua', nzp: 'nezupiniaiproduction', tiutazasho: 'tutazasho',
+  var SAME_STUDIO = {aniliberty: 'anilibria', inaridub: 'inari', fanwoxua: 'fanvoxua', fanvox: 'fanvoxua', fanwox: 'fanvoxua', rabotagolosom: 'robotagolosom', klankaizoku: 'clankaizoku', bambooanime: 'bambooua', nzp: 'nezupiniaiproduction', sko: 'spravzhniakozatskaozvuchka', tiutazasho: 'tutazasho',
     leduaen: 'ledoyen', leduaien: 'ledoyen', ledoien: 'ledoyen', postmodernproduction: 'postmodern', postmodernpostproduction: 'postmodern'};
   // A Ukrainian studio on a Russian site: marked so, with a letter Russian has not ("Колодій Трейлерів", also a Latin one:
   // "СiмпсониUA"), or one of the channels known to be.
   function ruVoice(e) {
     var t = e.voice.title;
-    return !!e.src.russian && !/\(UA\)|\bUKR\b|укр|^UA|[іїєґ]|[а-я]i[а-я]|^1\+1|новий|так треба/i.test(t) && !/[A-Za-zА-я]UA$/.test(t);
+    return !!e.src.russian && !/\(UA\)|\bUKR\b|укр|^UA|[іїєґ]|[а-я]i[а-я]|^1\+1|^СТБ$|новий|так треба/i.test(t) && !/[A-Za-zА-я]UA$/.test(t);
   }
 
   function parLegacy(d) {
@@ -2504,6 +2504,9 @@
     } else if (list[0].folder && /сезон|season/i.test(list[0].title)) {
       // Seasons → episodes, one voice-over (Moviestape).
       list.forEach(function (s, i) { out.push(voice(name, episodes(s.folder), number(s.title, i + 1))); });
+    } else if (list[0].folder && list.every(function (v) { return /^\s*\d+\s*[-–]\s*\d+(?:\s*сер\S*)?\s*$/i.test(v.title || ''); })) {
+      // "1-25 серія", "26-50 серія": one long season cut in parts (Moviestape).
+      out.push(voice(name, episodes([].concat.apply([], list.map(function (v) { return v.folder || []; })))));
     } else if (list[0].folder) {
       list.forEach(function (v) { out.push(voice(v.title || name, episodes(v.folder))); });
     } else if (list.filter(function (v) { return /^\s*(?:\d+\s*[.\-]?\s*(?:сер|сери|епізод|эпизод|ep)|(?:серія|серия|епізод|эпизод|episode)\s*\d)/i.test(v.title || ''); }).length > 1) {
@@ -2511,6 +2514,9 @@
       var special = /\bova\b|\bona\b|спеш|спец|special/i;
       out.push(voice(name, episodes(list.filter(function (v) { return !special.test(v.title || ''); }))));
       out.push(voice(name + ' · OVA', episodes(list.filter(function (v) { return special.test(v.title || ''); }))));
+    } else if (list.length > 1 && list.every(function (v, i) { return v.file && +(/^\s*(\d+)\s*\.\s/.exec(v.title || '') || [])[1] === i + 1; })) {
+      // "01. 1:23:45", "02. Будь ласка, зберігайте спокій": episodes by their names (Moviestape).
+      out.push(voice(name, list.map(function (v, i) { return {title: (i + 1) + ' серія', number: i + 1, file: v.file}; })));
     } else {
       list.forEach(function (v) { if (v.file) out.push(voice(v.title || name, [{title: '1 серія', number: 1, file: v.file}])); });
     }
