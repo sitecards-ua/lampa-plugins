@@ -1406,7 +1406,7 @@
   var ANIMELIB = {
     name: 'animelib', title: 'AnimeLib', api: HELPER + '/animelib/api', russian: true, native: true,
     search: function (query, done) {
-      getJson(ANIMELIB.api + '/anime?q=' + encodeURIComponent(query), function (error, data) {
+      animelibAsk('/anime?q=' + encodeURIComponent(query), function (error, data) {
         if (error) return done(error);
         done(null, ((data && data.data) || []).map(function (a) {
           return {title: a.rus_name || a.name, original: a.name, alt: [a.eng_name], year: +((/(\d{4})/.exec(a.releaseDateString || '') || [0, 0])[1]),
@@ -1415,11 +1415,13 @@
       });
     },
     voices: function (item, done) {
-      getJson(ANIMELIB.api + '/episodes?anime_id=' + item.id, function (error, data) {
+      animelibAsk('/episodes?anime_id=' + item.id, function (error, data) {
         var list = (data && data.data) || [];
         if (error || !list.length) return done(error || 'серій ще немає');
         var episodes = list.map(function (e) { return {title: (e.number || '') + ' серія', number: +e.number || 0, name: e.name, id: e.id}; });
-        getJson(ANIMELIB.api + '/episodes/' + list[0].id, function (error, first) {
+        // The studios of the episode that is wanted, when it is known: a season that is still coming out has fewer in its last ones.
+        var asked = item.at && list.filter(function (e) { return +e.number === item.at; })[0] || list[0];
+        animelibAsk('/episodes/' + asked.id, function (error, first) {
           if (error) return done(error);
           var seen = {}, voices = [];
           // Signed in (our helper), a team may also have AnimeLib's own player (MP4 up to 4K): those first.
@@ -1431,9 +1433,10 @@
             seen[team] = true;
             var subs = /субтитр/i.test(p.translation_type && p.translation_type.label);
             // Show the safe default until the selected episode's AVC header is checked.
-            var top = 0, uhd = '', own = p.player === 'Animelib' && p.video && p.video.quality;
+            var top = 0, uhd = '', most = 0, own = p.player === 'Animelib' && p.video && p.video.quality;
             if (own) own.forEach(function (v) {
               if (!v || !v.href || animeBadHD(v)) return;
+              most = Math.max(most, +v.quality || 0);
               uhd = animeCandidate(v) || uhd;
               if (+v.quality <= 1080 && +v.quality > top) top = +v.quality;
             });
@@ -1442,7 +1445,7 @@
             var canCheck = top === 1080 || (top === 720 && own.some(animeBadHD));
             // Only the first episode is known here: of the others stream() learns whether they are Kodik's.
             var kodik = !top && !uhd;
-            voices.push({title: shown + (subs ? ' (субтитри)' : ''), team: team, subs: subs, uhd: canCheck ? uhd : '', quality: top ? qualityName(top) : '720p', kodik: kodik,
+            voices.push({title: shown + (subs ? ' (субтитри)' : ''), team: team, subs: subs, uhd: canCheck ? uhd : '', most: most, quality: top ? qualityName(top) : '720p', kodik: kodik,
               episodes: episodes.map(function (e) { return {title: e.title, number: e.number, id: e.id, team: team, own: top >= 1000, kodik: kodik}; })});
           });
           done(null, kodikLast(voices.sort(bySubs)));
@@ -1452,7 +1455,7 @@
     queries: function (n) { return [n.en, n.romaji, n.ru]; },
     stream: function (episode, done, preview) {
       var id = episode.id, team = episode.team;
-      getJson(ANIMELIB.api + '/episodes/' + id, function (err, data) {
+      animelibAsk('/episodes/' + id, function (err, data) {
         if (err) return done(err);
         var rows = (((data || {}).data || {}).players || []).filter(function (p) { return p.team && p.team.name === team; });
         var own = rows.filter(function (p) { return p.player === 'Animelib' && p.video && Array.isArray(p.video.quality); })[0];
@@ -2779,6 +2782,80 @@
     }, true);
   }
 
+  // For the list on the phone: the voice-overs only this TV can read (AnimeLib's own player wants the sign-in kept by the helper,
+  // the players of AniTube and Parlorate its headers). Nothing changes on the screen. tell(rows, done) is called again as more
+  // is learnt; "number" is the episode wanted. Returns a function that stops it.
+  function studiosFor(movie, S, number, tell) {
+    var over = false, order = [ANIMELIB, PARLORATE, ANITUBE], left = order.length, out = {}, serial = !!movie.name;
+    function say() { if (!over) tell(order.reduce(function (all, s) { return all.concat(out[s.name] || []); }, []), !left); }
+    function one(src, names) {
+      var all = [], asked = src.queries(names).filter(function (q, i, a) { return q && a.indexOf(q) === i; });
+      function end() { left--; say(); }
+      function exact(t) { return [t.title, t.original].concat(t.alt || []).some(function (a) { return a && names.all.some(function (b) { return plain(a) === plain(b); }); }); }
+      (function next(i) {
+        if (over) return;
+        if (i >= asked.length) return readAliases(src, all, movie, names.all, found);
+        src.search(asked[i], function (error, list) {
+          (list || []).forEach(function (t) { if (!all.some(function (x) { return x.id === t.id; })) all.push(t); });
+          next(i + 1);
+        });
+      }(0));
+      function found() {
+        var fit = all.filter(function (t) { return matches(t, movie, names.all); });
+        fit = fit.filter(exact).concat(fit.filter(function (t) { return !exact(t); }));
+        var t = serial ? fit.filter(function (x) { return (x.season || 1) === S; })[0] || fit[0] : fit[0];
+        if (!t || over) return end();
+        t.at = number || 0;
+        src.voices(t, function (error, list) {
+          var wait = 1, rows = [];
+          list = (list || []).filter(function (v) { return !serial || (v.season === undefined || v.season === '' ? t.season || 1 : v.season) === S; });
+          function ready() {
+            if (--wait || over) return;
+            out[src.name] = rows = rows.filter(Boolean);
+            say();
+            sharp(rows, end);
+          }
+          list.forEach(function (v, i) {
+            function put(error, eps) {
+              if (!error && eps && eps.length) rows[i] = {voice: v, title: v.title, source: src.name, page: String(t.id), season: serial ? S : 0,
+                russian: !!ruVoice({src: src, voice: v}), subs: !!v.subs, kodik: !!v.kodik, quality: src === PARLORATE ? parQuality(eps[0]) || 'до 1080p' : v.quality || '',
+                checked: src === PARLORATE || !!v.kodik, most: v.most || 0, episodes: eps.map(function (e) { return +e.number || 0; }), eps: eps};
+              ready();
+            }
+            wait++;
+            if (v.episodes) put(null, v.episodes); else if (v.load) v.load(put); else put('');
+          });
+          ready();
+        });
+      }
+      // What really plays here, two at a time: the file is looked into, the name of a quality promises nothing.
+      function sharp(rows, done) {
+        var wait = rows.filter(function (r) { return !r.checked; }), busy = 0;
+        function go() {
+          if (over) return;
+          if (!wait.length && !busy) return done();
+          while (busy < 2 && wait.length) read(wait.shift());
+        }
+        function read(r) {
+          var once = false, timer = setTimeout(got, 12000), ep = r.eps.filter(function (e) { return +e.number === number; })[0] || r.eps[0];
+          function got(label) {
+            if (once) return;
+            once = true; busy--; clearTimeout(timer);
+            r.checked = true;
+            if (label && label !== '—') r.quality = label;
+            say(); go();
+          }
+          busy++;
+          try { qualityOf(src, ep, got); } catch (e) { got(''); }
+        }
+        go();
+      }
+    }
+    function begin() { cardNames(movie, function (names) { if (!over) order.forEach(function (s) { one(s, names); }); }); }
+    ping(function (up) { if (up) begin(); else wakeInside(begin); });
+    return function () { over = true; };
+  }
+
   // The card's names for searching and matching: its Ukrainian and original ones, plus from TMDB the
   // English one and the alternative titles (Russian ones for the Russian sites, romaji for AnimeLib).
   var namesCache = {};
@@ -2873,20 +2950,31 @@
   // AnimeLib's own player needs a signed-in account: the sign-in is held by our helper; a copy is kept
   // here (the helper's file may not outlive a reboot) and handed back when the helper has none.
   var animelibSigned = null, ANIMELIB_AUTH = 'cs_animelib_auth';
-  function animelibCheck() {
+  function animelibCheck(done) {
+    function end() { var f = done; done = null; if (f) f(); }
     getJson(HELPER + '/animelib/auth', function (error, data) {
-      if (error || !data) return;
+      if (error || !data) return end();
       animelibSigned = !!data.signed;
       try {
         if (data.signed && data.auth) localStorage.setItem(ANIMELIB_AUTH, JSON.stringify(data.auth));
         else if (!data.signed && localStorage.getItem(ANIMELIB_AUTH)) {
           var x = new XMLHttpRequest();
           x.open('POST', HELPER + '/animelib/auth');
-          x.onload = function () { animelibSigned = true; };
+          x.timeout = 3000;
+          // Only what the helper has taken is a sign-in: a refusal went unnoticed once, and 4K was gone for days.
+          x.onload = function () { animelibSigned = x.status === 204; if (!animelibSigned) log('animelib sign-in not taken: HTTP ' + x.status); end(); };
+          x.onerror = x.ontimeout = end;
           x.send(localStorage.getItem(ANIMELIB_AUTH));
+          return;
         }
       } catch (e) {}
+      end();
     });
+  }
+  // Without the sign-in AnimeLib names only Kodik's players: the helper gets it back before anything is asked.
+  function animelibAsk(path, done) {
+    if (animelibSigned) return getJson(ANIMELIB.api + path, done);
+    animelibCheck(function () { getJson(ANIMELIB.api + path, done); });
   }
   // Lampa's settings show whether we are signed in; signing out asks first ("Так, вийти" / "Ні").
   function animelibLogout(done) {
@@ -4932,9 +5020,9 @@
     } catch (error) { log('button ' + error); }
   }
   // For checks from the PC in our own browser (the same engine and network rules as Lampa).
-  window.claudespaceAnitubeApi = {release:'2026.12.26',plain: plain, ruVoice: ruVoice, qualityOf: qualityOf,qualityRank: qualityRank, tvOnly: TV_ONLY, otherShow: OTHER_SHOW,scenery: scenery,localQuality:4,voiceKey: voiceKey, sources: SOURCES, matches: matches, readAliases: readAliases, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
+  window.claudespaceAnitubeApi = {release:'2026.12.26',plain: plain, ruVoice: ruVoice, studios: studiosFor, qualityOf: qualityOf,qualityRank: qualityRank, tvOnly: TV_ONLY, otherShow: OTHER_SHOW,scenery: scenery,localQuality:4,voiceKey: voiceKey, sources: SOURCES, matches: matches, readAliases: readAliases, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
   function init() {
-    try { animelibCheck(); setInterval(animelibCheck, 60000); } catch (e) {}
+    try { animelibCheck(); setInterval(function () { animelibCheck(); }, 60000); } catch (e) {}
     // Lampa's settings: "Кіно UA" → sign in to AnimeLib (its login page has a bot check, ALTCHA, so it
     // is SocialLIB's own page, opened in our browser; Lampa comes back by itself once signed in).
     if (!window.claudespaceKinoSettings) try {
