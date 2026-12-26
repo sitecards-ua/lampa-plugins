@@ -81,7 +81,7 @@
     if (bad) notes.push(['bad', '⛔ ' + bad]);
     var sp2 = speedNow();
     if (sp2 && rate && rate > sp2 * 0.8) notes.push(['slow', '⏳ може підвантажувати: треба ' + Math.round(rate) + ', мережа ~' + Math.round(sp2) + ' Мбіт/с']);
-    var w = watched()[el.hash];
+    var all = watched(), w = all[btih(el)] || all[el.hash];
     if (w && w.t > 60) notes.push(['seen', '▶ переглянуто ' + hm(w.t) + (w.d ? ' з ' + hm(w.d) : '')]);
     if (notes.length) {
       var box = document.createElement('div');
@@ -96,25 +96,33 @@
 
   /* 1. Що цей ТВ (LG 55UK6500, 2018, webOS 4) не відтворить: AV1 (апаратно з 2020 р.),
      8K, і Dolby Vision без HDR10-основи (профіль 5: кольори зелено-фіолетові).
-     DV профілю 7/8 має HDR10 — грає як HDR10, його не чіпаємо. */
+     DV профілю 7/8 має HDR10 — грає як HDR10, його не чіпаємо. На дисках UHD (Remux, BDRip) HDR10 є завжди.
+     Так само судить ukr-torrent-priority.js (порядок списку). */
   function cantPlay(el) {
     var ff = Array.isArray(el.ffprobe) ? el.ffprobe : [];
     var v = ff.filter(function (x) { return x.codec_type == 'video'; })[0] || {};
     var vt = String((v.tags && (v.tags.title || v.tags.TITLE)) || '');
     var title = String(el.Title || '') + ' ' + vt;
-    if (/^av1$/i.test(v.codec_name || '') || /\bAV1\b/.test(el.Title || '')) return 'AV1 — цей ТВ не відтворює';
-    if ((v.width || 0) > 4096) return '8K — цей ТВ не відтворює';
-    if (/dolby\s*vision|\bdovi\b|\bDV\b/i.test(title) && !/hdr|hybrid|\bp[78]\b|profile\s*[78]/i.test(title))
+    if (/^av1$/i.test(v.codec_name || '') || /\bAV1\b/i.test(el.Title || '')) return 'AV1 — цей ТВ не відтворює';
+    if (v.width ? v.width > 4096 : /\b(?:4320p|8K)\b/i.test(el.Title || '')) return '8K — цей ТВ не відтворює';
+    if (/dolby\s*vision|\bdovi\b|\bDV\b/i.test(title) && (/\b(?:p|profile\s*)5\b/i.test(title) && !/hdr10|hybrid|\bp[78]\b|profile\s*[78]/i.test(title) ||
+      !/hdr(?!ip)|hybrid|\bp[78]\b|profile\s*[78]|remux|blu-?ray|\bbd-?rip/i.test(title)))
       return 'лише Dolby Vision — на цьому ТВ криві кольори';
     return '';
   }
 
   /* 6. Швидкість мережі: Lampa сама показує її в плеєрі під час торента
      (кожні 1–5 с). Раз на 15 с читаємо це число, після перегляду зберігаємо
-     найбільше. Пам'ятаємо 3 останні перегляди й беремо середнє з них. */
-  function speedNow() {
+     найбільше. Пам'ятаємо 3 останні перегляди й беремо середнє з них.
+     Слабка роздача чи легкий фільм не кажуть, що повільна мережа: менше число лише потроху знижує оцінку. */
+  var FAST = 300; // більше не потрібно жодному фільму; старі записи понад це — помилково прочитані «біт/с»
+  function speeds() {
     var a = Lampa.Storage.get('tc_speed', '[]');
-    if (!Array.isArray(a) || !a.length) return 0;
+    return Array.isArray(a) ? a.filter(function (x) { return x > 0 && x <= FAST; }) : [];
+  }
+  function speedNow() {
+    var a = speeds();
+    if (!a.length) return 0;
     var sum = 0; a.forEach(function (x) { sum += x; });
     return sum / a.length;
   }
@@ -124,12 +132,14 @@
     var m = /([\d.,]+)\s*(\S+)/.exec(e.textContent || '');
     if (!m) return 0;
     var n = parseFloat(m[1].replace(',', '.')) || 0;
-    if (/^[КK]/i.test(m[2])) n = n / 1000; else if (/^[ГG]/i.test(m[2])) n = n * 1000;
-    return n;
+    if (/^[КK]/i.test(m[2])) n = n / 1000; else if (/^[ГG]/i.test(m[2])) n = n * 1000; else if (!/^[МM]/i.test(m[2])) n = 0; // «біт/с» — майже стоїть
+    return Math.min(n, FAST);
   }
 
   /* 3. Що вже дивився: після перегляду торента зберігаємо, до якої хвилини дійшов.
-     Ключ — той самий хеш торента, яким Lampa позначає переглянуті. Тримаємо 300 останніх. */
+     Ключ — хеш самої роздачі (btih), його ж дає плеєр; у старих записах і роздачах без magnet — хеш назви.
+     Тримаємо 300 останніх. */
+  function btih(el) { var m = /btih:([0-9a-f]{40})(?![0-9a-z])/i.exec(el && (el.MagnetUri || el.Link) || ''); return m ? m[1].toLowerCase() : ''; }
   function watched() { var o = Lampa.Storage.get('tc_watch', '{}'); return o && typeof o == 'object' ? o : {}; }
   function hm(sec) {
     sec = Math.round(sec); var h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);
@@ -138,8 +148,10 @@
   var playing = null;
   if (window.Lampa && Lampa.Player && Lampa.Player.listener) {
     Lampa.Player.listener.follow('start', function (d) {
-      if (!d || !d.torrent_hash || !lastTorrentForWatch) { playing = null; return; }
-      playing = { key: lastTorrentForWatch.hash, tl: d.timeline, max: 0, timer: 0 };
+      if (playing) clearInterval(playing.timer);
+      if (!d || !d.torrent_hash) { playing = null; return; }
+      // З телефона чи з «Моїх торентів» роздачу вмикають без натиску в списку, тому вірити самому плеєру.
+      playing = { key: lastTorrentForWatch && !btih(lastTorrentForWatch) ? lastTorrentForWatch.hash : String(d.torrent_hash).toLowerCase(), tl: d.timeline, max: 0, timer: 0 };
       var p = playing;
       p.timer = setInterval(function () { var v = readSpeed(); if (v > p.max) p.max = v; }, 15000);
     });
@@ -148,8 +160,8 @@
       if (!p) return;
       clearInterval(p.timer);
       if (p.max > 1) {
-        var a = Lampa.Storage.get('tc_speed', '[]'); if (!Array.isArray(a)) a = [];
-        a.push(Math.round(p.max * 10) / 10); while (a.length > 3) a.shift();
+        var a = speeds();
+        a.push(Math.round(Math.max(p.max, speedNow() * 0.9) * 10) / 10); while (a.length > 3) a.shift();
         Lampa.Storage.set('tc_speed', a);
       }
       var tl = p.tl || {};
@@ -166,7 +178,10 @@
     });
   }
   var lastTorrentForWatch = null;
-  if (window.Lampa && Lampa.Listener) Lampa.Listener.follow('torrent', function (e) { if (e && e.type == 'onenter') lastTorrentForWatch = e.element; });
+  if (window.Lampa && Lampa.Listener) {
+    Lampa.Listener.follow('torrent', function (e) { if (e && e.type == 'onenter') lastTorrentForWatch = e.element; });
+    Lampa.Listener.follow('torrent_file', function (e) { if (e && e.type == 'list_close') lastTorrentForWatch = null; });
+  }
 
   /* 9. Кнопки «UKR», «1080p», «4K» поруч із «Фільтр» — вмикають той самий фільтр
      Lampa одним натиском (мова Українська / якість). Додаються раз на список. */
@@ -224,7 +239,6 @@
      і аудіодоріжки (мова, озвучка, кодек, канали, бітрейт), як у звичайній Lampa.
      Дані вже є в торенті (ffprobe від парсера) — нічого не завантажуємо.
      Малюємо один раз, під найбільшим файлом. */
-  var lastTorrent = null;
   var VC = { hevc: 'H265', h264: 'H264', av1: 'AV1', vp9: 'VP9', mpeg4: 'MPEG4' };
   var CH = { 1: '1.0', 2: '2.0', 3: '2.1', 6: '5.1', 7: '6.1', 8: '7.1' };
   function rate(t, s) {
@@ -274,13 +288,13 @@
     return h;
   }
   if (window.Lampa && Lampa.Listener) {
-    Lampa.Listener.follow('torrent', function (e) { if (e && e.type == 'onenter') lastTorrent = e.element; });
     Lampa.Listener.follow('torrent_file', function (e) {
-      if (!e || e.type != 'render' || !e.item || !e.items || !lastTorrent || !Array.isArray(lastTorrent.ffprobe)) return;
+      // ffprobe саме цієї роздачі Lampa кладе в кожен її файл (з телефона й «Моїх торентів» натиску в списку нема).
+      if (!e || e.type != 'render' || !e.item || !e.items || !e.element || !Array.isArray(e.element.ffprobe)) return;
       var big = null;
       e.items.forEach(function (x) { if (!big || (x.length || 0) > (big.length || 0)) big = x; });
       if (big !== e.element) return;
-      var h = fileInfo(lastTorrent.ffprobe);
+      var h = fileInfo(e.element.ffprobe);
       if (h) (e.item.after ? e.item.after(h) : null);
     });
   }

@@ -5,7 +5,8 @@
  * (мова uk/ukr або «укр/україн/ukr» у назві) і вмикає її — так само,
  * як це робить меню «Аудіодоріжки» самої Lampa. Немає української —
  * нічого не чіпає. Якщо користувач сам переключив доріжку в цьому
- * відео — більше не втручається.
+ * відео — більше не втручається, а в наступних серіях, які йдуть
+ * слідом, вмикає ту саму мову (так само й із субтитрами).
  *
  * Субтитри: вмикає лише українські ПРИМУСОВІ (forced / «написи» /
  * signs) — не повні. Немає таких — субтитри не чіпає.
@@ -20,15 +21,26 @@
   window.claudespaceUkrAudio = true;
 
   var TAG = '[ukr-audio]';
-  var LANG_RE = /^(uk|ukr|ukrainian|українська)$/i;
-  var NAME_RE = /(укр|україн|ukr\b|ukrain)/i;
-
-  var FORCED_RE = /(forced|форс|напис|надпис|sign)/i;
+  var LANG_RE = /^(?:uk|ukr|uk[-_]ua|ua|ukrainian|українська)$/i;
+  var NAME_RE = /укр(?![а-яіїєґ])|україн|украин|ukr(?![a-z])|ukrain/i;
+  var UA_RE = /(?:^|[^A-Za-z.])UA(?![A-Za-z])/;
+  // Доріжка без мови (Matroska тоді каже «eng»), а підпис український: «Дубльований | Postmodern».
+  var HINT_RE = /дубльован|багатоголос|двоголос|одноголосий|озвучення|hurtom|гуртом|le ?doyen|postmodern|постмодерн|цікава ідея|dnipro ?film|дніпрофільм|незупиняй|так треба/i;
+  var OTHER_RE = /original|оригінал|оригинал|engl|англ|\brus|росій|русск/i;
+  var SUBS_RE = /суб(?:титр|и|ы)|\bsub(?:title)?s?\b/i;
+  var COMMENT_RE = /коментар|комментар|comment/i;
+  var BLIND_RE = /тифло|аудіоопис|аудиоопис|audio ?desc|descriptive|незряч|слабозор/i;   // фільм з голосом, що описує картинку
 
   var translateTracks = null; // з Player 'start' (ffprobe TorrServer)
   var ffSubs = null;          // субтитри з ffprobe: [{language,title,forced}]
   var done = false;           // уже вибрали доріжку в цьому відео
   var subsDone = false;       // уже вибрали субтитри в цьому відео
+  var turn = 0;               // номер відео: відкладене вмикання з попереднього не чіпає нового
+  var picked = null;          // що ввімкнув плагін: {list, idx}
+  var pickedSubs = null;      // те саме для субтитрів; idx -1 — не вмикав
+  var wish = null;            // доріжка, яку вибрав глядач: {lang, text, i, n}
+  var ownSubs = false;        // субтитри вибрав глядач
+  var left = 0;               // коли закрилось попереднє відео
 
   function log() {
     try { console.log.apply(console, [TAG].concat([].slice.call(arguments))); } catch (e) {}
@@ -38,18 +50,95 @@
     if (!info) return false;
     var lang = String(info.language || info.lang || '').trim();
     if (lang && LANG_RE.test(lang)) return true;
-    var text = [info.name, info.label, info.title].filter(Boolean).join(' ');
-    return NAME_RE.test(text);
+    return NAME_RE.test(textOf(info));
   }
 
-  // Індекс української доріжки або -1.
+  function textOf(info) {
+    // «3 / eng / Original» — це рядок меню, його дописує в доріжку сама Lampa.
+    var title = info && !/^\d+ \/ /.test(info.title || '') ? info.title : '';
+    return info ? [info.name, info.label, title].filter(Boolean).join(' ') : '';
+  }
+  function langOf(info) {
+    var lang = String(info && (info.language || info.lang) || '').trim().toLowerCase();
+    return /^(?:und|unknown|mul|mis|zxx|\(null\))?$/.test(lang) ? '' : lang;
+  }
+
+  // Мова й підпис кожної доріжки. Дані роздачі (ffprobe) описують лише один її файл: якщо в цій серії порядок
+  // доріжок інший, вірити самим доріжкам плеєра.
+  function describe(tracks) {
+    var told = translateTracks || [];
+    var same = tracks.every(function (t, i) {
+      var own = langOf(t), ff = langOf(told[i]);
+      return !own || !ff || LANG_RE.test(own) === LANG_RE.test(ff);
+    });
+    return tracks.map(function (t, i) {
+      var ff = same ? told[i] : null;
+      return { lang: langOf(t) || langOf(ff), text: (textOf(ff) + ' ' + textOf(t)).trim() };
+    });
+  }
+
+  // Наскільки це українська озвучка: 0 — ні. Коментарі режисера — не озвучка; опис для незрячих — лише коли іншої нема.
+  function rate(d) {
+    var blind = BLIND_RE.test(d.text), other = OTHER_RE.test(d.text), n = 0;
+    if (!blind && COMMENT_RE.test(d.text)) return 0;
+    if (LANG_RE.test(d.lang)) n = other ? 4 : 5;
+    else if (SUBS_RE.test(d.text)) return 0;
+    else if (NAME_RE.test(d.text) || UA_RE.test(d.text)) n = other ? 2 : 4;
+    else if (!other && (!d.lang || d.lang === 'eng' || d.lang === 'en') && HINT_RE.test(d.text)) n = 3;
+    return n && blind ? 1 : n;
+  }
+
+  // Індекс української доріжки або -1. З кількох однаково певних — перша у файлі.
   function findUkr(tracks) {
-    for (var i = 0; i < tracks.length; i++) {
-      var fromTranslate = translateTracks && translateTracks[i];
-      if (isUkr(fromTranslate) || isUkr(tracks[i])) return i;
-    }
+    var best = -1, top = 0;
+    describe(tracks).forEach(function (d, i) { var n = rate(d); if (n > top) { top = n; best = i; } });
+    return best;
+  }
+
+  // Доріжка, яку глядач вибрав у попередній серії, або -1.
+  function findWish(tracks) {
+    if (!wish) return -1;
+    var all = describe(tracks), i;
+    function same(d) { return d && d.lang === wish.lang && d.text === wish.text && (d.lang || d.text); }
+    if (same(all[wish.i])) return wish.i;
+    for (i = 0; i < all.length; i++) if (same(all[i])) return i;
+    for (i = 0; i < all.length; i++) if (wish.lang && all[i].lang === wish.lang && !COMMENT_RE.test(all[i].text)) return i;
+    return !wish.lang && !wish.text && all.length === wish.n ? wish.i : -1;
+  }
+
+  function selected(list) {
+    for (var i = 0; i < list.length; i++) if (list[i] && list[i].selected === true) return i;
     return -1;
   }
+
+  // Відео закривається: запам'ятати, що глядач переключив сам.
+  function remember() {
+    var now;
+    if (picked && (now = selected(picked.list)) >= 0 && now !== picked.idx) {
+      wish = describe(picked.list)[now];
+      wish.i = now; wish.n = picked.list.length;
+    }
+    if (pickedSubs && (now = selected(pickedSubs.list)) >= 0) {
+      if (pickedSubs.idx >= 0) ownSubs = now !== pickedSubs.idx;
+      else if (pickedSubs.list[now].index !== -1) ownSubs = true;
+    }
+    fresh();
+  }
+  // У наступній серії Lampa, щойно відео завантажилось, сама вмикає доріжку з тим самим номером, що був у попередній.
+  // Якщо порядок тут інший, це не вибір глядача: повертаємо позначку, а доріжку поверне keep(), коли відео піде.
+  function loaded() {
+    var p = picked, s = pickedSubs;
+    if (p && selected(p.list) !== p.idx) p = null;                  // глядач уже переключив сам
+    if (s && (s.idx < 0 || selected(s.list) !== s.idx)) s = null;
+    if (p || s) setTimeout(function () {
+      if (p && p === picked && selected(p.list) !== p.idx) {
+        p.list.forEach(function (t, i) { t.selected = i === p.idx; });
+        keep(p.list, p.idx);
+      }
+      if (s && s === pickedSubs) s.idx = selected(s.list);
+    }, 0);
+  }
+  function fresh() { turn++; done = false; subsDone = false; picked = null; pickedSubs = null; }
 
   function toArray(list) {
     var arr = [];
@@ -63,13 +152,15 @@
     var tracks = toArray(list);
     if (tracks.length < 2) return; // одна доріжка — нема з чого вибирати
 
-    var idx = findUkr(tracks);
+    var idx = findWish(tracks), mine = turn;
+    if (idx < 0) idx = findUkr(tracks);
     if (idx < 0) { log(source, 'української доріжки немає,', tracks.length, 'доріжок'); return; }
 
     // Невелика пауза: на webOS доріжку перемикає системний плеєр, він має встигнути стартувати.
     setTimeout(function () {
-      if (done) return;
+      if (done || mine !== turn) return;
       done = true;
+      picked = { list: tracks, idx: idx };
       try {
         tracks.forEach(function (t) {
           if (t === tracks[idx]) return;
@@ -132,21 +223,27 @@
       return {
         language: tags.language || tags.LANGUAGE || '',
         title: title,
-        forced: !!(s.disposition && s.disposition.forced) || FORCED_RE.test(title)
+        forced: !!(s.disposition && s.disposition.forced) || forcedName(title)
       };
     });
   }
 
+  // «Повні + написи» — це повні.
+  function forcedName(text) {
+    return /forced|форс/i.test(text) || /напис|надпис|\bsigns?\b/i.test(text) && !/повн|полн|full/i.test(text);
+  }
+
   function isUkrForced(info) {
     if (!info) return false;
-    var forced = info.forced === true || FORCED_RE.test([info.title, info.label, info.name].filter(Boolean).join(' '));
-    return forced && isUkr(info);
+    return (info.forced === true || forcedName(textOf(info))) && isUkr(info);
   }
 
   function chooseSubs(list, source) {
     if (subsDone) return;
-    var subs = toArray(list);
+    var subs = toArray(list), mine = turn;
     var idx = -1;
+    pickedSubs = { list: subs, idx: -1 };
+    if (ownSubs) return; // вибір глядача з попередньої серії вмикає сама Lampa
     for (var i = 0; i < subs.length; i++) {
       var s = subs[i];
       if (!s || s.index === -1) continue; // пункт «Вимкнено»
@@ -160,8 +257,9 @@
     if (idx < 0) { log(source, 'українських примусових субтитрів немає'); return; }
 
     setTimeout(function () {
-      if (subsDone) return;
+      if (subsDone || mine !== turn) return;
       subsDone = true;
+      pickedSubs = { list: subs, idx: idx };
       try {
         subs.forEach(function (e) { try { e.mode = 'disabled'; } catch (x) {} e.selected = false; });
         var t = subs[idx];
@@ -182,17 +280,22 @@
     if (!L || !L.Player || !L.PlayerVideo) return false;
 
     L.Player.listener.follow('start', function (data) {
-      done = false;
-      subsDone = false;
+      clearInterval(keepTimer);
+      fresh();
+      // Наступна серія йде одразу за попередньою; усе інше — новий перегляд, вибір глядача на нього не поширюється.
+      if (!(data && data.continue_play && Date.now() - left < 60000)) { wish = null; ownSubs = false; }
       translateTracks = data && data.translate && data.translate.tracks || null;
       ffSubs = subsFromFfprobe(data && data.ffprobe);
     });
     L.Player.listener.follow('destroy', function () {
-      done = false;
-      subsDone = false;
+      clearInterval(keepTimer);
+      remember();
+      left = Date.now();
       translateTracks = null;
       ffSubs = null;
     });
+    // Інша якість того самого відео: плеєр створюється наново й знову починає з першої доріжки.
+    L.PlayerVideo.listener.follow('destroy', function (e) { if (e && e.savemeta) remember(); });
 
     L.PlayerVideo.listener.follow('webos_subs', function (e) {
       chooseSubs(e && e.subs, 'webos');
@@ -200,6 +303,8 @@
     L.PlayerVideo.listener.follow('subs', function (e) {
       chooseSubs(e && e.subs, 'html5');
     });
+
+    L.PlayerVideo.listener.follow('loadeddata', loaded);
 
     // webOS: доріжки системного плеєра
     L.PlayerVideo.listener.follow('webos_tracks', function (e) {

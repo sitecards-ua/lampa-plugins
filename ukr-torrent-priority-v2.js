@@ -3,25 +3,63 @@
   'use strict';
 
   function isUkr(value) {
-    return /^(?:uk|ukr|uk[-_]ua|ukrainian|українська)$/i.test(String(value || '').trim());
+    return /^(?:uk|ukr|ua|uk[-_]ua|ukrainian|українська)$/i.test(String(value || '').trim());
+  }
+
+  // Назва фільму закінчується роком або першим словом про якість. Kinozal і RuTracker пишуть озвучку одразу після року.
+  var YEAR = /[(\[\/|,]\s*(?:19|20)\d\d(?=\s*[-–—)\],\/|])/;
+  var RELEASE = /(?:^|[^a-z0-9])(?:web(?:[ ._-]?(?:dl|rip))+|blu[ ._-]?ray|(?:bd|br|hd|dvd|hdtv|tv|sat)[ ._-]?(?:rip|remux)|remux|hdtv|dvd[59]?|uhd|4k|\d{3,4}[piр]|[xhх][ .]?26[45]|hevc|avc)(?![a-z0-9])/i;
+  var WORD = '(?:\\d\\s?[xх]\\s?)?(?:ukr(?:ainian)?|укр(?:аїнськ[а-яіїєґ]*|аинск[а-я]*)?\\.?)(?![a-zа-яіїєґ])';
+  var UKR = new RegExp('(?:^|[^a-zа-яіїєґ0-9])' + WORD, 'i');
+  var UA = /(?:^|[\s[(|\/+,])UA(?=$|[\s\])|\/+,.&-])|\.UA(?=[.-])/;
+  var SUBS = '(?:(?:hard|soft)?sub(?:title)?s?|srt|суб(?:титр[а-яіїєґ]*|и|ы)|саб[иы]?)(?![a-zа-яіїєґ])';
+  // «Ukr sub», «Rus/Ukr Subs», «укр. субтитри»: мова стоїть перед словом «субтитри», а після нього мов нема.
+  var SUBS_AFTER = new RegExp('(?:[a-zа-яіїєґ]{2,10}\\.?\\s*[\\/&]\\s*)*' + WORD + '(?:\\s*[\\/&]\\s*[a-zа-яіїєґ]{2,10}\\.?)*[\\s._-]*' + SUBS + '(?=\\s*(?:$|[|\\])(+;,\\/]))', 'ig');
+  // «Sub (Rus, Ukr)» — самі дужки; «sub Ukr/Eng», «СТ» — усе до кінця.
+  var SUBS_LIST = new RegExp(SUBS + '\\s*\\([^)]*\\)', 'ig');
+  var SUBS_REST = new RegExp('(?:^|[^a-zа-яіїєґ])' + SUBS, 'i');
+  var ST_REST = /(?:^|[\s,|\/([])СТ(?![А-Яа-яІіЇїЄєҐґ])/;
+
+  // 1 — у назві є українська озвучка, -1 — українські лише субтитри, 0 — назва мовчить.
+  function titleAudio(value) {
+    var title = String(value || ''), year = title.search(YEAR), release = title.search(RELEASE);
+    if (year < 0 && release < 0) return 0;
+    var text = title.slice(year < 0 ? release : release < 0 ? year : Math.min(year, release));
+    var audio = text.replace(SUBS_AFTER, ' ').replace(SUBS_LIST, ' ').split(SUBS_REST)[0].split(ST_REST)[0];
+    if (UKR.test(audio) || UA.test(audio)) return 1;
+    return UKR.test(text) || UA.test(text) ? -1 : 0;
+  }
+
+  function streamsOf(item) {
+    var list = Array.isArray(item.ffprobe) ? item.ffprobe : item.ffprobe && item.ffprobe.streams;
+    return Array.isArray(list) ? list : [];
   }
 
   function hasUkrAudio(item) {
     if (!item) return false;
     // Спершу самі доріжки: у languages бувають і мови субтитрів.
-    var streams = Array.isArray(item.ffprobe) ? item.ffprobe : item.ffprobe && item.ffprobe.streams;
-    var audio = Array.isArray(streams) ? streams.filter(function (track) { return track && track.codec_type === 'audio'; }) : [];
+    var audio = streamsOf(item).filter(function (track) { return track && track.codec_type === 'audio'; });
     var named = audio.filter(function (track) { return track.tags && track.tags.language && track.tags.language !== 'und'; });
     if (named.some(function (track) { return isUkr(track.tags.language); })) return true;
     if (named.length && named.length === audio.length) return false;
-    var languages = Array.isArray(item.languages) ? item.languages.filter(Boolean) : [];
-    if (languages.length) return languages.some(isUkr);
-    if (named.length) return false;
-    var title = String(item.Title || '');
-    var release = title.search(/\b(?:web[ -]?(?:dl|rip)|blu[ -]?ray|bdrip|hdtv|[247]?[0-9]{3}p|4k|h[ .]?26[45]|hevc)\b/i);
-    if (release < 0) return false;
-    var audioTags = title.slice(release).split(/(?:\b(?:sub(?:title)?s?|srt)\b|субтитр\w*)/i)[0];
-    return /(?:^|[\s[(|/+,.\-])(?:ukr|українська\s+озвучка|укр\.?\s+дубляж)(?=$|[\s\])|/+,.\-])/i.test(audioTags);
+    var told = titleAudio(item.Title);
+    if (told) return told > 0;
+    return Array.isArray(item.languages) && item.languages.some(isUkr);
+  }
+
+  // Чого цей ТВ не відтворить (AV1, 8K, лише Dolby Vision) — так само, як позначає torrent-colors.js.
+  function unplayable(item) {
+    var video = streamsOf(item).filter(function (track) { return track && track.codec_type === 'video'; })[0] || {};
+    var title = String(item.Title || ''), all = title + ' ' + (video.tags && (video.tags.title || video.tags.TITLE) || '');
+    if (/^av1$/i.test(video.codec_name || '') || /\bAV1\b/i.test(title)) return true;
+    if (video.width ? video.width > 4096 : /\b(?:4320p|8K)\b/i.test(title)) return true;
+    return /dolby\s*vision|\bdovi\b|\bDV\b/i.test(all) && (/\b(?:p|profile\s*)5\b/i.test(all) && !/hdr10|hybrid|\bp[78]\b|profile\s*[78]/i.test(all) ||
+      !/hdr(?!ip)|hybrid|\bp[78]\b|profile\s*[78]|remux|blu-?ray|\bbd-?rip/i.test(all));
+  }
+
+  // Ніхто не роздає: таке не почне грати. Коли кількість невідома, не судимо.
+  function dead(item) {
+    return item.Seeders !== undefined && item.Seeders !== null && item.Seeders !== '' && Number(item.Seeders) === 0;
   }
 
   // 23.12.2026: із 10 роздач, що є тільки на NNM-Club, за 15–20 с почали грати 2 (Kinozal: 5 із 6).
@@ -30,10 +68,18 @@
     return trackers.length > 0 && trackers.every(function (name) { return /^nnm-?club/.test(name); });
   }
 
+  // Lampa питає список кілька разів поспіль, тож місце роздачі рахуємо один раз (поле невидиме для копій і JSON).
+  function groupOf(item) {
+    if (!item) return 3;
+    if (item.csGroup === undefined) Object.defineProperty(item, 'csGroup', { value:
+      (hasUkrAudio(item) ? 0 : 3) + (dead(item) || unplayable(item) ? 2 : onlyNnm(item) ? 1 : 0) });
+    return item.csGroup;
+  }
+
   function ukrFirst(list) {
-    // Українські, решта; у кожній групі роздачі лише з NNM-Club останні.
-    var groups = [[], [], [], []];
-    list.forEach(function (item) { groups[(hasUkrAudio(item) ? 0 : 2) + (onlyNnm(item) ? 1 : 0)].push(item); });
+    // Українські, решта; у кожній групі роздачі лише з NNM-Club нижче, а ті, що не заграють (без роздавачів, AV1), останні.
+    var groups = [[], [], [], [], [], []];
+    list.forEach(function (item) { groups[groupOf(item)].push(item); });
     [].concat.apply([], groups).forEach(function (item, index) { list[index] = item; });
     return list;
   }
@@ -147,6 +193,7 @@
 
   if (typeof module !== 'undefined' && module.exports) module.exports = { install: install };
   if (typeof window === 'undefined') return;
+  window.csUkrAudio = hasUkrAudio;   // тим самим правилом позначає роздачі phone.js
   if (window.Lampa && window.Lampa.Parser) install(window.Lampa.Parser);
   else {
     var timer = setInterval(function () {

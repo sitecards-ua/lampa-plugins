@@ -6,7 +6,7 @@
   if (window.cs_title_fallback) return;
   window.cs_title_fallback = true;
 
-  var CACHE_KEY = 'cs_title_ru', MAX = 3000;
+  var CACHE_KEY = 'cs_title_ru', MAX = 3000, AGAIN = 14 * 86400000;
   var cyr = /[а-яіїєґё]/i;
   var cache = {};
   try { cache = Lampa.Storage.get(CACHE_KEY, '{}') || {}; } catch (e) {}
@@ -22,17 +22,28 @@
   }
   function kind(d) {
     if (d.media_type === 'tv' || d.media_type === 'movie') return d.media_type;
-    return d.name && !d.title || d.first_air_date ? 'tv' : 'movie';
+    // Серіал — те, що має name, як у самій Lampa: title у його картку вона дописує сама, а дати в анонса ще нема.
+    // Інакше серіалу дістанеться назва фільму з тим самим номером.
+    return d.name || d.original_name || d.first_air_date ? 'tv' : 'movie';
+  }
+  // Актор у пошуку — теж картка з номером, а рядки «Головної UA» без TMDB мають номер «cs-…».
+  function titled(d) {
+    return !!d && /^\d+$/.test(d.id) && (!d.source || d.source === 'tmdb') && d.media_type !== 'person' &&
+      typeof d.gender === 'undefined' && !d.profile_path && !d.known_for_department;
   }
   // done(назва російською або '').
   function russian(d, done) {
-    if (!d || !d.id || (d.source && d.source !== 'tmdb')) return done('');
-    var key = kind(d) + d.id;
-    if (key in cache) return done(cache[key]);
+    if (!titled(d)) return done('');
+    var key = kind(d) + d.id, none = key + '?';
+    if (cache[key]) return done(cache[key]);
+    // Назви не було: до прем'єри її часто додають пізніше, тож питаємо знову через 2 тижні.
+    if (Date.now() - (cache[none] || 0) < AGAIN) return done('');
     if (waiting[key]) return waiting[key].push(done);
     waiting[key] = [done];
     function finish(title) {
-      cache[key] = title; save();
+      delete cache[key]; delete cache[none];
+      if (title) cache[key] = title; else cache[none] = Date.now();
+      save();
       var list = waiting[key]; delete waiting[key];
       list.forEach(function (f) { f(title); });
     }

@@ -240,6 +240,8 @@
       .split(/[^a-z0-9]+/).map(function (w) { return w.replace(/[aeiouy]/g, ''); })
       .filter(function (w) { return w.length > 1 && !/^(\d+|szn|chstn|flm|v)$/.test(w); });
   }
+  // Without the map nothing is known of the title: "does not answer", not "has none". A refusal is not asked again for 10 minutes.
+  var anitubeShut = 0;
   function anitubeByMap(query, done) {
     if (!/[а-яіїєґ]{3}/i.test(query)) return done([]);
     function pick() {
@@ -260,9 +262,11 @@
       done(found.map(function (t) { return t.href; }));
     }
     if (anitubeMap) return pick();
+    if (Date.now() < anitubeShut) return done(null, 'сайт не відповідає як слід');
     request(ANITUBE.site + '/sitemap.xml', function (error, text) {
-      if (error) return done([]);
-      anitubeMap = (text.match(/https:\/\/anitube\.in\.ua\/\d+-[^<\/]+\.html/g) || []).map(function (href) {
+      var links = !error && text.match(/https:\/\/anitube\.in\.ua\/\d+-[^<\/]+\.html/g);
+      if (!links) { anitubeShut = Date.now() + 600000; return done(null, 'сайт не відповідає як слід'); }
+      anitubeMap = links.map(function (href) {
         return {href: href, words: skeleton(href.replace(/^.*\/\d+-|\.html$/g, ''))};
       });
       pick();
@@ -312,7 +316,7 @@
         // Each page once per session and three at most per search: the site answers 429 to a burst.
         out = out.slice(0, 3);
         var left = out.length;
-        if (!left) return anitubeByMap(query, function (hrefs) { anitubePages(hrefs, done); });
+        if (!left) return anitubeByMap(query, function (hrefs, error) { if (hrefs) anitubePages(hrefs, done); else done(error); });
         out.forEach(function (t) {
           function use(alt) { if (alt && alt.length) t.alt = alt; if (!--left) done(null, out); }
           if (anitubeAlt[t.id]) return use(anitubeAlt[t.id]);
@@ -715,11 +719,16 @@
       from: function () { return !ready && target > 0 ? target : 0; }};
   }
 
-  function playParlorate(episodes, index, timelineFor, voiceTitle, onClose) {
+  // Is a start stuck? "mark" keeps its last sign of life: nothing new for 8 s, or 30 s in all, is stuck. "quiet" is the longest pause, for the log.
+  function parStuck(mark, sign, now) {
+    if (mark.sign !== sign) { mark.quiet = Math.max(mark.quiet || 0, now - (mark.at || now)); mark.sign = sign; mark.at = now; }
+    return now - mark.at > 8000 || now - mark.began > 30000;
+  }
+  function playParlorate(episodes, index, timelineFor, voiceTitle, onClose, about) {
     var box = document.createElement('div'), hint, frame, timer, hide, started, clicked, legacy, closed;
     box.id = 'cs-parlorate';
     box.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;background:black;z-index:2147483647';
-    var progress, menu = false, selected = 2, lastOK = 0, shown = false, popup, hls, wanted = 0, retry = 0;
+    var life = {}, progress, menu = false, selected = 2, lastOK = 0, shown = false, popup, hls, wanted = 0, retry = 0;
     // Start-up trace for /tmp/claudespace-lampa.log: a few lines per opened episode, none per frame.
     var evBase = 0, evCount = 0, evSeen = {}, evVideo, evHls;
     function ev(name, detail) {
@@ -743,6 +752,7 @@
         ['loadedmetadata', 'canplay', 'playing', 'waiting', 'stalled', 'seeking', 'seeked', 'error'].forEach(function (name) {
           v.addEventListener(name, function () { if (started || name === 'error') ev(name, state(v)); });
         });
+        ['play', 'pause', 'playing', 'waiting', 'seeking'].forEach(function (name) { v.addEventListener(name, function () { if (v === video()) tell(name); }); });
       }
       if (engine && engine !== evHls && engine.on) {
         evHls = engine;
@@ -883,15 +893,15 @@
       }};
       draw(); show();
     }
+    function heights() {
+      var h = [];
+      (hls && hls.levels || []).forEach(function (l) { if (l.height && h.indexOf(l.height) < 0) h.push(l.height); });
+      return h.sort(function (a,b) { return b-a; });
+    }
+    function pickHeight(h) { wanted = h; parMax(hls, episodes[index], false, wanted); }
     function qualities() {
-      if (!hls || !hls.levels) return;
-      var heights = [];
-      hls.levels.forEach(function (l) { if (l.height && heights.indexOf(l.height) < 0) heights.push(l.height); });
-      heights.sort(function (a,b) { return b-a; });
-      choose(heights.map(function (h) { return h + 'p'; }), heights.indexOf(wanted || heights[0]), function (i) {
-        wanted = heights[i];
-        parMax(hls, episodes[index], false, wanted);
-      });
+      var h = heights();
+      choose(h.map(function (x) { return x + 'p'; }), h.indexOf(wanted || h[0]), function (i) { pickHeight(h[i]); });
     }
     track.onclick = function (e) {
       e.stopPropagation();
@@ -914,6 +924,16 @@
     };
 
     function flush() { if (progress) progress.flush(video()); }
+    // For the phone (lampa2/phone.js): Lampa's own player knows nothing of this one, so what it is told and may ask is here.
+    function tell(what) { try { document.dispatchEvent(new CustomEvent('cs-parlorate', {detail: what})); } catch (ignore) {} }
+    window.csParlorate = {
+      video: function () { return clicked && video() || null; },
+      about: function () { return about ? about(episodes[index]) : {}; },
+      press: function (what) { var v = video(); if (!v || !clicked) return; v[what](); if (what === 'pause') flush(); show(); },
+      seek: function (t) { var v = video(); if (!v || !clicked) return; progress.manual(); v.currentTime = t; if (v.paused) flush(); show(); },
+      list: function () { return {items: episodes.map(function (ep, i) { return {title: ep.title, selected: i === index, n: i}; }), onSelect: function (a) { if (a.n !== index) open(a.n); }}; },
+      quality: function () { var h = heights(); return {items: h.map(function (x) { return {title: x + 'p', selected: x === (wanted || h[0]), h: x}; }), onSelect: function (a) { pickHeight(a.h); }}; }
+    };
 
     function close(error) {
       if (closed) return;
@@ -925,11 +945,14 @@
       window.removeEventListener('keydown', key, true);
       window.removeEventListener('keyup', releaseArrow, true);
       document.removeEventListener('visibilitychange', visibility);
+      document.removeEventListener('cs-leave', away);
       releaseParFrame(frame); frame = hls = null;
       if (box.parentNode) box.parentNode.removeChild(box);
       Lampa.Controller.add('cs_parlorate', {});
       if (Lampa.Controller.enabled().name === 'cs_parlorate') Lampa.Controller.toggle(previous);
+      window.csParlorate = null;
       onClose();
+      tell('stop');
       if (error) Lampa.Noty.show(error);
     }
     function open(n, again) {
@@ -951,9 +974,11 @@
       frame.style.cssText = 'width:100%;height:100%;border:0;pointer-events:none';
       frame.src = episodes[n].frame;
       started = Date.now();
+      life = {began: started, at: started};
       clicked = legacy = false;
       box.appendChild(frame);
       show();
+      if (!again) tell('start');
     }
     function video() {
       try {
@@ -961,7 +986,15 @@
         if (w.location.origin === 'https://ceramet.net') return w.document.querySelector('.video-js video');
       } catch (ignore) {}
     }
+    // Everything that moves while an episode starts: the page, its files, the video and what is loaded of it.
+    function sign() {
+      var page = '';
+      try { var w = frame.contentWindow; page = w.document.readyState + w.performance.getEntriesByType('resource').length; } catch (ignore) {}
+      return page + (clicked ? '+' : '-') + state(video());
+    }
     function visibility() { if (document.hidden) close(); }
+    // The phone puts something else on (lampa2/phone.js).
+    function away() { close(); }
     function time(t) { return Math.floor(t / 60) + ':' + ('0' + Math.floor(t % 60)).slice(-2); }
     // webOS may drop a keydown while the main thread is busy but still send keyup.
     // Recover only navigation in the button row. Never synthesize OK, Back or seeks.
@@ -1043,7 +1076,7 @@
     function tick() {
       if (closed) return;
       // A cold webOS decoder can stall before the first frame. Retry once with the saved timeline.
-      if (started && !retry && Date.now() - started > 20000) {
+      if (started && parStuck(life, sign(), Date.now()) && !retry) {
         var loading = video();
         if (!loading || !loading.paused || !clicked) {
           ev('stuck', state(loading) + (clicked ? '' : ' not-clicked') + (legacy ? ' legacy' : ''));
@@ -1120,7 +1153,7 @@
         watch(v, engine);
         if (v.currentTime > 0 && !v.seeking && v.readyState >= 2) parMax(hls, ep, false, wanted);
         if (started && v.videoHeight && v.currentTime > 0 && !v.seeking && v.readyState >= 2) {
-          ev('started', state(v));
+          ev('started', state(v) + ' quiet=' + life.quiet);
           started = 0;
           show();
         }
@@ -1136,6 +1169,7 @@
     window.addEventListener('keydown', key, true);
     window.addEventListener('keyup', releaseArrow, true);
     document.addEventListener('visibilitychange', visibility);
+    document.addEventListener('cs-leave', away);
     open(index);
     timer = setInterval(tick, 500);
     return close;
@@ -2649,11 +2683,13 @@
   // The TV unloads Lampa while our browser is in front, so coming back starts Lampa anew on its home
   // screen: the card is kept here and reopened by init() (with this screen) when that happens.
   var RESUME_KEY = 'cs_anitube_resume';
-  function wakeHelper(movie, done) {
+  function wakeHelper(movie, done, gone) {
     ping(function (up) {
       if (up) return done(true);
       wakeInside(function (inside) {
         if (inside) { animelibCheck(); return done(true); }
+        // It took 12 s: the viewer may be in a film by now, our browser would cover it and the TV would close Lampa.
+        if (gone && gone()) return done(false);
         wakeBrowser(movie, done);
       });
     });
@@ -3342,7 +3378,8 @@
       queuePar(ep);
     };
     function runPar() {
-      if (destroyed) return; if (cancelAnime || rowBusy || Lampa.Player.opened()) return queuePar();
+      // Under another page nothing is read (each hidden player stops the TV's page for seconds): start() goes on with it.
+      if (destroyed || Lampa.Activity.active().activity !== _this.activity) return; if (cancelAnime || rowBusy || Lampa.Player.opened()) return queuePar();
       while (pendingPar.length && parQuality(pendingPar[0])) pendingPar.shift();
       if (destroyed || closeFrame || activeEp || !pendingPar.length) return;
       var ep = activeEp = pendingPar.shift();
@@ -3432,7 +3469,7 @@
       this.buildFilter();
       wakeHelper(movie, function (up) {
         if (up) _this.begin(); else _this.empty('Не вдалося запустити помічника. Відкрийте «Наш браузер», потім поверніться сюди.');
-      });
+      }, function () { return destroyed || Lampa.Activity.active().activity !== _this.activity; });
       return this.render();
     };
 
@@ -3732,7 +3769,8 @@
         _this.buildFilter();
         if (error) return _this.empty(source.title + ': ' + error);
         if (!voices.length) return _this.empty('Тут немає плеєра, який грає на цьому ТВ');
-        remember();
+        // A site that is down for an evening does not change the viewer's choice; an episode started here does (play).
+        if (!saved.voice || found || voices[voiceIndex].title === saved.voice) remember();
         _this.draw();
       }
       if (title.probedVoices) loaded(null, title.probedVoices);
@@ -3878,6 +3916,16 @@
       SOURCES.forEach(function (s) { var a = avail[s.name]; if (a && a.state === 'yes') (a.seasons.length ? a.seasons : [1]).forEach(function (n) { if (out.indexOf(n) < 0) out.push(n); }); });
       return out.sort(function (a, b) { return a - b; });
     }
+    // The sites may take up to 12 s: by then the viewer may be in a film, on another page, or have asked for something else.
+    var asked = 0;
+    function collect(S, done, quiet) {
+      var mine = ++asked, play = currentPlay, here = _this.inActivity();
+      gather(S, function (entries) {
+        if (mine !== asked || play !== currentPlay || destroyed || Lampa.Player.opened()) return;
+        if (!quiet && (Lampa.Activity.active().activity !== _this.activity || here && !_this.inActivity())) return;
+        done(entries);
+      });
+    }
     function gather(S, done) {
       var out = [], left = 1, over = false;
       function finish() {
@@ -3930,9 +3978,12 @@
       want.done('');
       _this.play(at);
     }
-    if (object.csPhone) setTimeout(function () {
+    // Once: Lampa makes this page anew from the same object (back from five pages deep, after 6 hours of sleep), and the episode started by itself.
+    var phone = object.csPhone;
+    object.csPhone = null;
+    if (phone) setTimeout(function () {
       if (destroyed) return;
-      object.csPhone({
+      phone({
         alive: function () { return !destroyed; },
         progress: function () {
           var asked = alone ? SOURCES.filter(function (s) { return s.name === saved.source; }) : SOURCES;
@@ -4019,7 +4070,6 @@
         var qq = entryQuality(e);
         return shortSite(e.src) + (qq ? ' ' + qq : '') + (e.src === ANIMELIB ? animeWhy(e.voice) : '');
       }
-      function collect(n, done) { gather(n, done); }
       // Picking a voice starts the site with the best checked quality; a site shown "—" (no LG-compatible file)
       // only when nothing else has it. Equal quality keeps the list order. "Сайт" still switches by hand.
       function bestEntry(row) {
@@ -4037,7 +4087,7 @@
             if (!entries.length) return Lampa.Noty.show('Сезон ' + a.season + ': озвучок не знайдено');
             var same = entries.filter(function (e) { return now && key(e.voice.title) === key(now.title); })[0];
             useEntry(same || entries[0]);
-          });
+          }, true);
         });
       });
       vb.off('hover:enter').on('hover:enter', function () {
@@ -4179,6 +4229,15 @@
       return Lampa.Utils.hash([s, s > 10 ? ':' : '', number, movie.original_title || movie.original_name || movie.id || name].join(''));
     }
 
+    // A film has one place, the same as in Lampa itself and with torrents: the sites number it 0 or 1, and with another site it began anew.
+    function place(number) {
+      var old = Lampa.Timeline.view(hash(number)), v = voices[voiceIndex];
+      if (movie.name || !movie.original_title || !v || v.episodes.length !== 1) return old;
+      var own = Lampa.Timeline.view(Lampa.Utils.hash(movie.original_title));
+      if (old.percent && !own.percent) { own.percent = old.percent; own.time = old.time; own.duration = old.duration; }
+      return own;
+    }
+
     this.draw = function () {
       this.reset();
       this.buildFilter();
@@ -4251,8 +4310,8 @@
             thumbs[index]=img;
             if(index<6)img.src=src;else img.csStill=src;
           }
-          try { item.find('.cs-anitube__timeline').append(Lampa.Timeline.render(Lampa.Timeline.view(hash(episode.number)))); } catch (error) {}
-          item.on('hover:enter', function () { _this.play(index); });
+          try { item.find('.cs-anitube__timeline').append(Lampa.Timeline.render(place(episode.number))); } catch (error) {}
+          item.on('hover:enter', function () { if (saved.source !== source.name || saved.voice !== voice.title) remember(); _this.play(index); });
           if (separate10GU && index) item.on('hover:focus', function () {
             var from = source;
             setTimeout(function () {
@@ -4354,6 +4413,7 @@
         if (cancelProbe) { cancelProbe(); cancelProbe = activeEp = null; }
         var currentSeason = season();
         var timelineFor = function (number) {
+          if (!movie.name) return place(number);
           var meta = Lampa.Timeline.link && Lampa.Timeline.link(movie, currentSeason, number);
           var id = Lampa.Utils.hash([currentSeason, currentSeason > 10 ? ':' : '', number, movie.original_title || movie.original_name || movie.id || name].join(''));
           return Lampa.Timeline.view(id, meta);
@@ -4370,6 +4430,9 @@
             }
             Lampa.Controller.toggle('content');
           }
+        }, function (episode) {
+          return {csKino: true, timeline: timelineFor(episode.number), csEpisode: {season: movie.name ? currentSeason : 0, number: movie.name ? episode.number : 0,
+            voice: voice.title, source: src.name, page: titles[titleIndex] ? String(titles[titleIndex].id) : ''}};
         });
         return;
       }
@@ -4413,9 +4476,9 @@
           play(address);
         };
         // Lampa keeps the watch progress under the same key online plugins use, and the rows show it.
-        try { cell.timeline = Lampa.Timeline.view(hash(episode.number)); } catch (error) {}
+        try { cell.timeline = place(episode.number); } catch (error) {}
         // An ASHDI episode (UAFlix) goes to the TV's own player: hls.js could not read it.
-        cell.url = function (call) { stream(episode, function (url, error, qualities, native) { url = ahead(url, qualities, cell); cell.url = url; if (qualities) cell.quality = qualities; if(src===ANIMELIB)cell.hls_type=native?'native':'hlsjs';else if (native) cell.hls_type = 'native'; log('next ' + src.name + ' ' + cell.title); mixSoon(voice, voice.episodes[voice.episodes.indexOf(episode) + 1], 25000); mixGuard(url); call(); }); };
+        cell.url = function (call) { var from = Lampa.Player.playdata && Lampa.Player.playdata(); stream(episode, function (url, error, qualities, native) { if (from && Lampa.Player.playdata() !== from) return log('left before the next episode'); if (!url) { Lampa.Noty.show('Не вдалося отримати відео цієї серії' + (error ? ': ' + error : '')); return Lampa.Player.close(); } url = ahead(url, qualities, cell); cell.url = url; if (qualities) cell.quality = qualities; if(src===ANIMELIB)cell.hls_type=native?'native':'hlsjs';else if (native) cell.hls_type = 'native'; log('next ' + src.name + ' ' + cell.title); mixSoon(voice, voice.episodes[voice.episodes.indexOf(episode) + 1], 25000); mixGuard(url); call(); }); };
         return cell;
       });
       stream(voice.episodes[index], function (url, error, qualities, native) {
@@ -4450,6 +4513,8 @@
     };
     this.empty = function (message) {
       this.reset();
+      // The phone is told at once, and its wish does not start a video later, when the viewer has chosen something else.
+      if (phoneStart) { var want = phoneStart; phoneStart = null; want.done('voice'); }
       var empty = Lampa.Template.get('list_empty');
       if (message) empty.find('.empty__descr').text(message);
       scroll.append(empty);
@@ -4470,6 +4535,7 @@
     };
     this.start = function () {
       if (Lampa.Activity.active().activity !== this.activity) return;
+      parKeyHook = keyHook; queuePar();
       Lampa.Background.immediately(Lampa.Utils.cardImgBackground(movie));
       Lampa.Controller.add('content', {
         toggle: function () {
@@ -4491,7 +4557,8 @@
     };
     this.back = function () { Lampa.Activity.backward(); };
     this.render = function () { return files.render(); };
-    this.pause = function () {};
+    // Another page is opened over this one, from the phone too: Parlorate's own player lies above everything and would stay.
+    this.pause = function () { if (closeFrame) closeFrame(); };
     this.stop = function () { hideScene(); };
     this.destroy = function () { destroyed = true; clearTimeout(mixTimer); hideScene(); if(stopMeter)stopMeter(); clearTimeout(scanTimer); clearTimeout(refreshTimer); stopRows(); stopAnimeMenu(); if (parKeyHook === keyHook) parKeyHook = null; clearTimeout(probeDelay); if (cancelProbe) cancelProbe(); if (closeFrame) closeFrame(); files.destroy(); scroll.destroy(); };
   }
