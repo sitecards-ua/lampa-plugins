@@ -80,7 +80,8 @@
       if (/сезон/i.test(name)) s = seasonOf(name);
       else if ((m = /\bS(\d{1,2})$/i.exec(name))) s = +m[1];
       else if ((m = /\s(II|III|IV|V|VI)$/.exec(name))) s = roman[m[1]];
-      else if ((m = /\s(\d)$/.exec(name))) s = +m[1];
+      // "Кайдзю № 8" is a name, not its eighth season.
+      else if (!/(?:№|\bno\.?)\s*\d$/i.test(name) && (m = /\s(\d)$/.exec(name))) s = +m[1];
       if (s > best) best = s;
     });
     return best;
@@ -522,6 +523,60 @@
     stream: function (episode, done) { kodikStream(episode.link, done); }
   };
 
+  // animesss.com (Russian titles): a DLE site, one page a season. The voice list of a page names the two players of
+  // yummyanime.tv: Kodik by its voice-overs (they are here) and Parlorate by its number (PARLORATE takes it: some titles have it only here).
+  var ANIMESSS = {
+    name: 'animesss', title: 'AnimeSSS', site: 'https://animesss.com', russian: true, wide: true,
+    search: function (query, done) {
+      // It knows nothing but Russian names.
+      if (!/[а-яё]/i.test(query)) return done(null, []);
+      request(ANIMESSS.site + '/index.php?do=search&subaction=search&story=' + encodeURIComponent(query), function (error, text) {
+        if (error) return done(error);
+        var out = [];
+        [].forEach.call(html(text).querySelectorAll('a.poster[href]'), function (a) {
+          var t = a.querySelector('.poster__title'), y = a.querySelector('.poster__meta'), id = /\/\d+-[^\/]*\.html$/.test(a.getAttribute('href'));
+          if (!t || !id) return;
+          var title = (t.textContent || '').trim();
+          out.push({title: title, year: +((/(\d{4})/.exec(y ? y.textContent : '') || [0, 0])[1]), season: seasonMark([title]), film: !!a.querySelector('.poster__label') && /фильм/i.test(a.querySelector('.poster__label').textContent) || /полнометр/i.test(y ? y.textContent : ''), drawn: true,
+            id: ANIMESSS.site + a.getAttribute('href').replace(/^https?:\/\/[^\/]+/, '')});
+        });
+        // Some titles stand in the list without their name: their own page tells it.
+        var bare = out.filter(function (t) { return !t.title; }).slice(0, 6), left = bare.length;
+        function named() { done(null, out.filter(function (t) { return t.title; })); }
+        if (!left) return named();
+        bare.forEach(function (t) {
+          request(t.id, function (error, page) {
+            var m = !error && /property="og:title" content="([^"]+)"/.exec(page);
+            if (m) { t.title = said(m[1].replace(/\s+—\s+смотреть.*$/i, '')).join(' / '); t.season = seasonMark([t.title]); t.alt = ANIMESSS.aliases(page); }
+            if (!--left) named();
+          });
+        });
+      });
+    },
+    // The voice list → done(error, {frame: Parlorate's number or 0, kodik: [{title, subs, link}]}).
+    players: function (item, done) {
+      request(ANIMESSS.site + '/index.php?controller=ajax&mod=animesss_playlist&action=load_player&news_id=' + (/\/(\d+)-[^\/]*$/.exec(item.id) || [0, 0])[1], function (error, text) {
+        if (error) return done(error);
+        var out = {frame: 0, kodik: []};
+        [].forEach.call(html(text).querySelectorAll('.b-translator__item'), function (li) {
+          var link = attr(li, 'data-this-link'), id = /(?:^|&)id=(\d+)/.exec(attr(li, 'data-player-query'));
+          if (id) { out.frame = out.frame || +id[1]; return; }
+          if (!/^(?:https:)?\/\/kodikplayer\.com\/(?:serial|season|seria|video|film)\//.test(link)) return;
+          var title = (li.textContent || '').replace(/\s+/g, ' ').trim(), subs = /субтитр|subtitles/i.test(title);
+          if (subs) title = (title.replace(/[\s|.]*(?:субтитры|subtitles)$/i, '') || 'Субтитры') + ' (субтитри)';
+          out.kodik.push({title: title, subs: subs, link: kodikUrl(link)});
+        });
+        done(null, out);
+      });
+    },
+    voices: function (item, done) {
+      ANIMESSS.players(item, function (error, p) { done(error, error ? [] : kodikVoices(p.kodik, [])); });
+    },
+    queries: function (n) { return [n.ru]; },
+    aliases: function (page) { return said((/class="pmovie__original-title"[^>]*>([^<]+)/.exec(page) || [])[1]); },
+    stream: function (episode, done) { kodikStream(episode.link, done); }
+  };
+
   // Use the provider's own framed player. Only Lampa 2 on webOS has the
   // document access needed for the remote and the TV-compatible bundle.
   function parlorateVoices(data, base, titleSeason) {
@@ -551,32 +606,150 @@
     return list;
   }
   var PARLORATE = {
-    name: 'parlorate', title: 'YummyAnime · Parlorate', russian: true, wide: true, search: YUMMY.search, queries: YUMMY.queries, aliases: YUMMY.aliases,
+    name: 'parlorate', title: 'YummyAnime · Parlorate', russian: true, wide: true, queries: YUMMY.queries,
+    // Two sites have its players; those of the first go first.
+    search: function (query, done) {
+      var got = [], left = 2, over = false, why = '';
+      function end() { if (over) return; over = true; done(got[0] || got[1] ? null : why, (got[0] || []).concat(got[1] || [])); }
+      [YUMMY, ANIMESSS].forEach(function (site, i) {
+        site.search(query, function (error, list) {
+          if (error) why = error; else got[i] = list;
+          if (!--left) return end();
+          // The second one only adds: it is not waited for long.
+          if (!i) setTimeout(end, 5000);
+        });
+      });
+    },
+    aliases: function (page) { return YUMMY.aliases(page).concat(ANIMESSS.aliases(page)); },
     voices: function (item, done) {
+      function here(id) { return String(id).indexOf(ANIMESSS.site) === 0; }
+      function open(id) {
+        var base = 'https://ceramet.net/bil/' + id + '?trbut=0&allowevents=1';
+        request(base, function (error, text) {
+          if (error) return done(error);
+          var data, match = /window\.playerData\s*=\s*(\{.*?\})\s*;?\s*<\/script>/.exec(text);
+          try { data = match && JSON.parse(match[1]); } catch (ignore) {}
+          done(null, parlorateVoices(data, base, item.season));
+        });
+      }
+      function second(page, error) {
+        ANIMESSS.players(page, function (e, p) { if (e || !p.frame) return done(error || e, []); open(p.frame); });
+      }
+      // The first site has the title without this player: the same title of the second one.
+      function other(error) {
+        ANIMESSS.search(item.title, function (e, list) {
+          var same = (list || []).filter(function (t) { return plain(t.title) === plain(item.title) && (t.season || 1) === (item.season || 1) && (!t.year || !item.year || Math.abs(t.year - item.year) <= 1); })[0];
+          if (same) second(same, error); else done(error, []);
+        });
+      }
+      if (here(item.id)) return second(item);
       request(item.id, function (error, page) {
         var id = !error && /data-player-anime-id="(\d+)"/.exec(page);
-        if (!id) return done(error || 'Немає плеєра');
+        if (!id) return other(error || 'Немає плеєра');
         getJson(HELPER + '/yummy/player?id=' + id[1] + '&slot=0', function (error, out) {
           var src = out && out.data && out.data.src, m = /^https:\/\/ceramet\.net\/bil\/(\d+)(?:\?|$)/.exec(src || '');
-          if (!m) return done(error, []);
-          var base = 'https://ceramet.net/bil/' + m[1] + '?trbut=0&allowevents=1';
-          request(base, function (error, text) {
-            if (error) return done(error);
-            var data, match = /window\.playerData\s*=\s*(\{.*?\})\s*;?\s*<\/script>/.exec(text);
-            try { data = match && JSON.parse(match[1]); } catch (ignore) {}
-            done(null, parlorateVoices(data, base, item.season));
-          });
+          if (!m) return other(error);
+          open(m[1]);
         });
       });
     }
   };
+
+  // Datavex (it was Collaps): the one player of kinogo, kinobar, baskino, hdkinoclub and gidonline, Russian and Ukrainian
+  // voice-overs of films and series. Its page opens without those sites, by the number of IMDb, at three addresses; it hides
+  // where its files lie, so its own framed player plays them (playParlorate). This TV gets 720p at most: 1080p is there in AV1
+  // only (26.12.2026), so it stands with Kodik, after everything else.
+  function pageJson(page, name) {
+    var at = page.search(new RegExp('\\b' + name + ':\\s*[\\[{]')), i, c, deep = 0, text = false;
+    if (at < 0) return null;
+    at = page.slice(at).search(/[\[{]/) + at;
+    for (i = at; i < page.length; i++) {
+      c = page.charAt(i);
+      if (text) { if (c === '\\') i++; else if (c === '"') text = false; }
+      else if (c === '"') text = true;
+      else if (c === '[' || c === '{') deep++;
+      else if ((c === ']' || c === '}') && !--deep) { try { return JSON.parse(page.slice(at, i + 1)); } catch (e) { return null; } }
+    }
+    return null;
+  }
+  var DATAVEX = {
+    name: 'datavex', title: 'Datavex', russian: true,
+    sites: ['https://api.datavex.ws', 'https://api.nextembed.ws', 'https://api.synchroncode.com'],
+    // The page of a title from the first address that answers → done(error, page, address).
+    page: function (id, done) {
+      (function next(i, why) {
+        if (i >= DATAVEX.sites.length) return done(why);
+        request(DATAVEX.sites[i] + '/embed/' + id, function (error, page) {
+          // 404: the address is alive, the title is not there.
+          if (error === 'HTTP 404') return done(null, '');
+          if (error || !/makePlayer\(\{/.test(page)) return next(i + 1, error || 'незнайома сторінка плеєра');
+          DATAVEX.sites.unshift(DATAVEX.sites.splice(i, 1)[0]);
+          done(null, page, DATAVEX.sites[0]);
+        });
+      }(0));
+    },
+    search: function (query, done) {
+      var m = /^tmdb:(tv|movie):(\d+)$/.exec(query);
+      if (!m) return done(null, []);
+      new Lampa.Reguest().silent(Lampa.TMDB.api(m[1] + '/' + m[2] + '/external_ids?api_key=' + Lampa.TMDB.key()), function (json) {
+        var id = json && /^tt\d+$/.test(json.imdb_id || '') && 'imdb/' + json.imdb_id;
+        if (!id) return done(null, []);
+        DATAVEX.page(id, function (error, page, site) {
+          if (error || !page) return done(error, []);
+          done(null, [{title: (/<title>([^<]*)/.exec(page) || ['', ''])[1], year: 0, season: 1, id: id, tmdb: true, kept: DATAVEX.read(page, site + '/embed/' + id)}]);
+        });
+      }, function () { done('каталог не відповідає'); });
+    },
+    // The voice-overs a page names: a film has one list of them, a series one for every episode.
+    read: function (page, frame) {
+      var seasons = pageJson(page, 'seasons'), audio = pageJson(page, 'audio'), groups = {}, out = [];
+      function add(name, season, episode) {
+        var key = season + '/' + name, g = groups[key];
+        if (typeof name !== 'string' || !name || /original|delete|^(?:eng|kaz)\./i.test(name)) return;
+        if (!g) {
+          g = groups[key] = kodikVoice({title: name.replace(/\s*&\s*/g, ' + ').replace(/[<>"]/g, ''), subs: false, episodes: []});
+          if (season) g.season = season;
+          out.push(g);
+        }
+        if (g.episodes.some(function (e) { return e.number === episode; })) return;
+        g.episodes.push({title: episode + ' серія', number: episode, season: season || 1, kodik: true, audio: name, frame: frame + (season ? '?season=' + season + '&episode=' + episode : '')});
+      }
+      (Array.isArray(seasons) ? seasons : []).forEach(function (s) {
+        // Two episodes in one file are "17-18": it opens by the first number.
+        if (s && +s.season > 0 && !s.blocked) (s.episodes || []).forEach(function (e) {
+          var n = parseInt(e.episode, 10);
+          if (n > 0 && !e.blocked) ((e.audio || {}).names || []).forEach(function (a) { add(a, +s.season, n); });
+        });
+      });
+      if (!seasons) ((audio || {}).names || []).forEach(function (n) { add(n, 0, 1); });
+      // A studio that has changed its name in the middle of a season ("AniLiberty" 1–3, "Anilibria" 4–12) is one voice-over.
+      out = out.filter(function (g, i) {
+        var h = out.slice(0, i).filter(function (h) {
+          return !h.gone && h.season === g.season && voiceKey(h.title) === voiceKey(g.title) && ruVoice({src: DATAVEX, voice: h}) === ruVoice({src: DATAVEX, voice: g}) &&
+            !g.episodes.some(function (e) { return h.episodes.some(function (x) { return x.number === e.number; }); });
+        })[0];
+        if (h) { h.episodes = h.episodes.concat(g.episodes); g.gone = true; }
+        return !h;
+      });
+      out.forEach(function (g) { g.episodes.sort(function (a, b) { return a.number - b.number; }); });
+      return out;
+    },
+    voices: function (item, done) {
+      if (item.kept) return done(null, item.kept);
+      DATAVEX.page(item.id, function (error, page, site) { done(error, page ? item.kept = DATAVEX.read(page, site + '/embed/' + item.id) : []); });
+    },
+    queries: function (n) { return [n.tmdb ? 'tmdb:' + n.tmdb : '']; }
+  };
+  // Played in the frame of its site: nothing for Lampa's own player.
+  function framed(src) { return src === PARLORATE || src === DATAVEX; }
 
   // The title metadata has no resolutions: what a player found is kept for the episode (this session)
   // and for its voice-over (kept across launches, so the voice menu shows it at once next time).
   function parVoiceKey(ep) { return 'cs_parq_' + String(ep.frame).replace(/&episode=\d+/, ''); }
   function parQuality(ep) {
     if (ep.maxHeight) return ep.maxHeight + 'p';
-    try { return sessionStorage.getItem('cs_max_' + ep.frame) || localStorage.getItem(parVoiceKey(ep)) || ''; } catch (ignore) { return ''; }
+    // "1076p" was kept before 26.12.2026.
+    try { return (sessionStorage.getItem('cs_max_' + ep.frame) || localStorage.getItem(parVoiceKey(ep)) || '').replace('1076p', '1080p'); } catch (ignore) { return ''; }
   }
   function parMax(h, ep, probe, wanted) {
     if (!h || !h.levels || !h.levels.length) return;
@@ -592,6 +765,7 @@
     });
     if (!probe && (h.autoLevelEnabled || (h.manualLevel !== choice && h.nextLevel !== choice))) h.nextLevel = choice;
     var height = +h.levels[top].height;
+    [2160, 1440, 1080, 720, 480, 360].forEach(function (n) { if (Math.abs(height - n) / n < 0.04) height = n; });   // 1076 lines are 1080p
     if (height > 0 && ep.maxHeight !== height) {
       ep.maxHeight = height;
       try { sessionStorage.setItem('cs_max_' + ep.frame, height + 'p'); localStorage.setItem(parVoiceKey(ep), height + 'p'); } catch (ignore) {}
@@ -614,6 +788,7 @@
   // voice-over, and so does a dub that is marked as one: One Piece has both "SaloVpalo" and "SaloVpalo DUB" on one site.
   function voiceKey(title) {
     var t = String(title || '').toLowerCase().replace(/[ʼ’'`]/g, ''), subs = /[cс]убтитр|subtitles|(?:^|[\s|._-])subs?\s*$/.test(t);
+    t = t.replace(/\((?:дубл\.|дублирован[^)]*)\)/, '(dub)').replace(/^\s*амс\s*$/, 'amc').replace(/([а-яіїєґ])\+(?=\s|$)/, '$1plus');
     var DUB = /(^|[\s|#(\[])(?:дуб(?:\.|ляж|льован[^\s)\]]*)?|dub)(?=$|[\s|#)\]])/g, dub, bare, kind;
     // "Субтитри" may begin with a Latin "c".
     t = t.replace(/[|.]?\s*(?:[cс]убтитр[^\s|)]*|subtitles)/g, ' ').replace(/(?:^|[\s|._-])subs?\s*$/, ' ').replace(/укр[а-яіїєґ.]*/g, ' ');
@@ -622,8 +797,8 @@
     // No studio is named, only the kind: "Двохгол. зак." / "Двоголосий закадровий", "Укр. Дуб." / "Дубляж" / "професійний
     // дубльований". These keys are the only ones in Cyrillic: the studio "Dubляж" is not a dub.
     bare = t.replace(/[^a-zа-яіїєґё0-9]+/g, ' ').trim();
-    kind = /^(проф\S* |аматор\S* )?(одно|дво|багато)х?гол\S*(?: зак\S*)?$/.exec(bare);
-    if (!subs && kind) return (kind[1] || '').slice(0, 4) + kind[2] + 'голосий' + (dub ? ':dub' : '');
+    kind = /^(проф\S* |аматор\S* |люб\S* )?(одно|дво|багато)х?гол\S*(?: зак\S*)?$/.exec(bare);
+    if (!subs && kind) return (kind[1] || '').replace(/^люб/, 'амат').slice(0, 4) + kind[2] + 'голосий' + (dub ? ':dub' : '');
     if (!subs && dub && /^(?:проф\S*)?$/.test(bare)) return 'дубляж';
     t = t.replace(/^[\s#«"]*(?:то|тс|творческая студия|творча студія|студия|студія|студії)\s+/, ' ')
       .replace(/[\s.]+(?:online|tv)\s*$/, ' ')
@@ -641,9 +816,14 @@
     'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u', 'ф': 'f', 'х': 'h', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'sch', 'ъ': '', 'ы': 'i', 'ь': '', 'э': 'e', 'ю': 'iu', 'я': 'ia'};
   // What no rule of spelling tells. "Inari"/"InariDuB", "FanVoxUA"/"FanWoxUA", "НЗП"/"НеЗупиняйПродакшн", "AMC"/"АМС" and Bamboo stand under the same titles
   // with as many episodes, one name on some sites and the other on the rest, never both on one (looked at 26.12.2026).
-  var SAME_STUDIO = {aniliberty: 'anilibria', inaridub: 'inari', fanwoxua: 'fanvoxua', klankaizoku: 'clankaizoku', bambooanime: 'bambooua', nzp: 'nezupiniaiproduction', ams: 'amc', tiutazasho: 'tutazasho',
+  var SAME_STUDIO = {aniliberty: 'anilibria', inaridub: 'inari', fanwoxua: 'fanvoxua', fanvox: 'fanvoxua', fanwox: 'fanvoxua', rabotagolosom: 'robotagolosom', klankaizoku: 'clankaizoku', bambooanime: 'bambooua', nzp: 'nezupiniaiproduction', tiutazasho: 'tutazasho',
     leduaen: 'ledoyen', leduaien: 'ledoyen', ledoien: 'ledoyen', postmodernproduction: 'postmodern', postmodernpostproduction: 'postmodern'};
-  function ruVoice(e) { return e.src.russian && !/\(UA\)|\bUKR\b|укр/i.test(e.voice.title); }
+  // A Ukrainian studio on a Russian site: marked so, with a letter Russian has not ("Колодій Трейлерів", also a Latin one:
+  // "СiмпсониUA"), or one of the channels known to be.
+  function ruVoice(e) {
+    var t = e.voice.title;
+    return !!e.src.russian && !/\(UA\)|\bUKR\b|укр|^UA|[іїєґ]|[а-я]i[а-я]|^1\+1|новий|так треба/i.test(t) && !/[A-Za-zА-я]UA$/.test(t);
+  }
 
   function parLegacy(d) {
     var path = /primary\/default\/legacy\/bundle\.[a-f0-9]+\.js/.exec(d.documentElement.innerHTML);
@@ -668,8 +848,9 @@
   function releaseParFrame(f) {
     if (!f) return;
     try {
-      var el = f.contentDocument.querySelector('.video-js');
+      var el = f.contentDocument.querySelector('.video-js'), app = f.contentWindow.app;
       if (el && el.player && el.player.dispose) el.player.dispose();
+      else if (app && app.destroy) app.destroy();
     } catch (ignore) {}
     if (f.parentNode) f.parentNode.removeChild(f);
   }
@@ -759,7 +940,7 @@
     var box = document.createElement('div'), hint, frame, timer, hide, started, clicked, legacy, closed;
     box.id = 'cs-parlorate';
     box.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;background:black;z-index:2147483647';
-    var life = {}, progress, menu = false, selected = 2, lastOK = 0, shown = false, popup, hls, wanted = 0, retry = 0;
+    var life = {}, progress, menu = false, selected = 2, lastOK = 0, shown = false, popup, hls, wanted = 0, retry = 0, venom = episodes[index].audio !== undefined, single = false;
     // Start-up trace for /tmp/claudespace-lampa.log: a few lines per opened episode, none per frame.
     var evBase = 0, evCount = 0, evSeen = {}, evVideo, evHls;
     function ev(name, detail) {
@@ -847,7 +1028,7 @@
       if (!shown) return;
       var ep = episodes[index], duration = v && isFinite(v.duration) && v.duration || 0;
       var paused = !!(v && v.paused && duration);
-      var quality = v && v.videoHeight ? v.videoHeight + 'p' : parQuality(ep);
+      var quality = v && v.videoHeight ? sizeName(v.videoWidth || 0, v.videoHeight) : parQuality(ep);
       text(title, ep.title + '  ·  ' + voiceTitle);
       text(status, started ? (retry ? 'Повторне завантаження…' : 'Завантаження…') : paused ? 'Пауза' : '');
       text(controls[5], quality || '…');
@@ -924,12 +1105,25 @@
       }};
       draw(); show();
     }
+    // Datavex: its own menus, hidden here, are the only way to its qualities and voice-overs.
+    function items(list, name) {
+      try {
+        var box = [].filter.call(frame.contentWindow.document.querySelectorAll('[class*="' + list + '"]'), function (e) { return !name || (e.textContent || '').indexOf(name) === 0; });
+        return [].concat.apply([], box.map(function (e) { return [].slice.call(e.querySelectorAll('[class*="item_"]')); }));
+      } catch (ignore) { return []; }
+    }
+    function chosen(el) { return /(^|\s)active_/.test(el.className); }
     function heights() {
       var h = [];
+      if (venom) items('submenu_', 'Качество').forEach(function (e) { var n = parseInt(e.textContent, 10); if (n && h.indexOf(n) < 0) h.push(n); });
       (hls && hls.levels || []).forEach(function (l) { if (l.height && h.indexOf(l.height) < 0) h.push(l.height); });
       return h.sort(function (a,b) { return b-a; });
     }
-    function pickHeight(h) { wanted = h; parMax(hls, episodes[index], false, wanted); }
+    function pickHeight(h) {
+      wanted = h;
+      if (!venom) return parMax(hls, episodes[index], false, wanted);
+      items('submenu_', 'Качество').forEach(function (e) { if (parseInt(e.textContent, 10) === h && !chosen(e)) e.click(); });
+    }
     function qualities() {
       var h = heights();
       choose(h.map(function (x) { return x + 'p'; }), h.indexOf(wanted || h[0]), function (i) { pickHeight(h[i]); });
@@ -1003,7 +1197,8 @@
       frame = document.createElement('iframe');
       frame.tabIndex = -1;
       frame.style.cssText = 'width:100%;height:100%;border:0;pointer-events:none';
-      frame.src = episodes[n].frame;
+      frame.src = episodes[n].frame + (venom && progress.from() > 0 ? (episodes[n].frame.indexOf('?') < 0 ? '?t=' : '&t=') + Math.floor(progress.from()) : '');
+      if (venom) prepare(frame, episodes[n]);
       started = Date.now();
       life = {began: started, at: started};
       clicked = legacy = false;
@@ -1014,6 +1209,7 @@
     function video() {
       try {
         var w = frame.contentWindow;
+        if (venom) return DATAVEX.sites.indexOf(w.location.origin) >= 0 && w.document.querySelector('#player video') || undefined;
         if (w.location.origin === 'https://ceramet.net') return w.document.querySelector('.video-js video');
       } catch (ignore) {}
     }
@@ -1026,7 +1222,10 @@
     function visibility() { if (document.hidden) close(); }
     // The phone puts something else on (lampa2/phone.js).
     function away() { close(); }
-    function time(t) { return Math.floor(t / 60) + ':' + ('0' + Math.floor(t % 60)).slice(-2); }
+    function time(t) {
+      var h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60;
+      return (h ? h + ':' + ('0' + m).slice(-2) : m) + ':' + ('0' + Math.floor(t % 60)).slice(-2);
+    }
     // webOS may drop a keydown while the main thread is busy but still send keyup.
     // Recover only navigation in the button row. Never synthesize OK, Back or seeks.
     var arrows = {};
@@ -1116,10 +1315,11 @@
       }
       if (started && Date.now() - started > 40000) {
         ev('give-up', state(video()));
-        return close('Parlorate не запустив відео. Спробуйте іншу озвучку.');
+        return close((venom ? 'Плеєр' : 'Parlorate') + ' не запустив відео. Спробуйте іншу озвучку.');
       }
       try {
         var w = frame.contentWindow, d = w.document, ep = episodes[index];
+        if (venom) return tickDatavex(w, d, ep);
         if (w.location.origin !== 'https://ceramet.net' || !w.playerData) return;
         once('page', d.readyState);
         if (!d.getElementById('cs-parlorate-ui')) {
@@ -1189,6 +1389,94 @@
           show();
         }
       } catch (ignore) {}
+    }
+    // Before the page's own scripts run: the voice-over and the quality it starts with are what it has kept, and no sharing
+    // of what it loads with other viewers, this TV has neither the memory nor the upload for that (26.12.2026: it stood still).
+    // The player is told of one voice-over only, the chosen one (its option oneSound): with seventeen in its menu it drew
+    // them again and again, the TV stood still for ten seconds and the first of them was heard.
+    function oneVoice(lib, ep) {
+      // Its own fields cannot be written over: a child of it is given instead.
+      return Object.create(lib, {make: {value: function (o) {
+        try {
+          var audio = (o.source || {}).audio, one, at;
+          if (o.playlist) (o.playlist.seasons || []).forEach(function (s) {
+            if (+s.season === ep.season) (s.episodes || []).forEach(function (e) { if (parseInt(e.episode, 10) === ep.number) one = {season: s, episode: e}; });
+          });
+          // It is given this episode alone: the next one is opened here, with the same voice-over, and where one has stopped is kept here.
+          o.doNotSaveProgress = true;
+          if (one) {
+            audio = one.episode.audio;
+            o.playlist.seasons = [Object.assign({}, one.season, {episodes: [one.episode]})];
+            o.playlist.current = {season: one.season.season, episode: one.episode.episode};
+          }
+          at = audio.names.indexOf(ep.audio);
+          if (at >= 0) { audio.names = audio.names.slice(); audio.names[at] = o.oneSound = 'cs-voice'; single = true; }
+        } catch (ignore) {}
+        return lib.make(o);
+      }}});
+    }
+    function prepare(f, ep) {
+      var ends = Date.now() + 15000;
+      single = false;
+      (function look() {
+        var w;
+        if (closed || f !== frame || Date.now() > ends) return;
+        try {
+          w = f.contentWindow;
+          if (DATAVEX.sites.indexOf(w.location.origin) >= 0) {
+            w.RTCPeerConnection = w.webkitRTCPeerConnection = undefined;
+            // It would go on with the episode it was at the last time, whichever is asked for.
+            Object.keys(w.localStorage).forEach(function (k) { if (/^vp/.test(k)) w.localStorage.removeItem(k); });
+            w.localStorage.setItem('player.track', ep.audio);
+            w.localStorage.setItem('player.quality', wanted || 720);
+            if (w.VenomPlayer) oneVoice(w.VenomPlayer, ep);
+            else {
+              var lib;
+              w.Object.defineProperty(w, 'VenomPlayer', {configurable: true, enumerable: true, get: function () { return lib; }, set: function (x) { lib = x && x.make ? oneVoice(x, ep) : x; }});
+            }
+            return once('prepared', w.app ? 'late' : w.document.readyState);
+          }
+        } catch (ignore) {}
+        setTimeout(look, 15);
+      }());
+    }
+    function tickDatavex(w, d, ep) {
+      if (DATAVEX.sites.indexOf(w.location.origin) < 0) return;
+      if (!d.getElementById('cs-parlorate-ui') && d.head) {
+        var css = d.createElement('style');
+        css.id = 'cs-parlorate-ui';
+        css.textContent = '#player *{visibility:hidden!important}#player video{visibility:visible!important}';
+        d.head.appendChild(css);
+        w.addEventListener('keydown', key, true);
+        w.addEventListener('keyup', releaseArrow, true);
+      }
+      var v = video(), app = w.app;
+      if (!v || !app || !app.play) return;
+      once('video', state(v));
+      watch(v);
+      if (!clicked) {
+        var voice = items('menu_').filter(function (e) { return (e.textContent || '').trim() === ep.audio; });
+        if (!single && !voice.length && Date.now() - started < 12000) return;
+        // One change at a time and all before the start: changed while it plays, the TV may stand still for good.
+        // The quality first: a change of it brings the first voice-over back.
+        var h = heights(), top = wanted || h[0];
+        if (!h.length && Date.now() - started < 9000) return;
+        if (h.length && !items('submenu_', 'Качество').some(function (e) { return chosen(e) && parseInt(e.textContent, 10) === top; })) { ev('pick', top); return pickHeight(top); }
+        if (!single && voice.length && !voice.some(chosen)) { ev('pick', ep.audio); voice[0].click(); return; }
+        clicked = true;
+        ev('click', ep.audio + ' ' + (top || ''));
+        app.play();
+        return;
+      }
+      progress.tick(v);
+      if (!started && (v.ended || v.duration > 60 && v.currentTime > v.duration - 0.7)) { flush(); return open(index + 1); }
+      paint(v);
+      if (started && v.videoHeight && v.currentTime > 0 && !v.seeking && v.readyState >= 2) {
+        ev('started', state(v) + ' quiet=' + life.quiet);
+        started = 0;
+        if (!wanted || wanted === heights()[0]) ep.real = sizeName(v.videoWidth, v.videoHeight);
+        show();
+      }
     }
     // Isolate the card underneath from Lampa's own Enter and navigation listeners.
     Lampa.Controller.add('cs_parlorate', {
@@ -2951,9 +3239,11 @@
   // Makhno (сервер Bandera, 404 з 09.12.2026) і UFDub (ufdub.com не відповідає) прибрано зі списку 09.12.2026;
   // їхній код лишився — повернути, дописавши назад у SOURCES, якщо оживуть.
   // UAFlix — після Eneyida/UASerials/Serialno: його не дивляться (переклад і озвучка найгірші), 18.12.2026.
-  var SOURCES = [ANITUBE, ANIMEON, MIKAI, ANIMEUA, ENEYIDA, UASERIALS, SERIALNO, UAFLIX, KINOTRON, LAVAKINO, KINOUKR, MOVIESTAPE, BAMBOO, UNIMAY, UFDUB, ANILIBRIA, ANIMELIB, YANI, YUMMY, DORAMMA];
+  var SOURCES = [ANITUBE, ANIMEON, MIKAI, ANIMEUA, ENEYIDA, UASERIALS, SERIALNO, UAFLIX, KINOTRON, LAVAKINO, KINOUKR, MOVIESTAPE, BAMBOO, UNIMAY, UFDUB, ANILIBRIA, ANIMELIB, YANI, YUMMY, ANIMESSS, DORAMMA];
   var system = window.webOSSystem || window.PalmSystem;
   if (system && system.identifier === 'com.claudespace.lampa2') SOURCES.splice(SOURCES.indexOf(YUMMY), 0, PARLORATE);
+  // The phone lists it itself and the TV plays it.
+  if (SOURCES.indexOf(PARLORATE) >= 0 || window.csAsk) SOURCES.push(DATAVEX);
 
   // Sites search descriptions too, so a result counts only when one of its names matches the card's and its
   // year fits: a film within a year, a series from its first year on (later seasons come later).
@@ -2978,7 +3268,8 @@
     if (long.indexOf(short + ' ') !== 0) return false;
     long = long.slice(short.length + 1);
     // Another part of a film is another film: without a year in the search only a word may follow, no number.
-    return SEQUEL.test(long) && !(film && /\d|^[ivx]+( |$)|част|part/.test(long));
+    // Nor is it the same series with a name after the number: "Боевой континент 2: Непревзойдённый клан Тан" is another one.
+    return SEQUEL.test(long) && !/^\d+ (?!сезон|season|част|part|фин|final|tv|ova|ona)/.test(long) && !(film && /\d|^[ivx]+( |$)|част|part/.test(long));
   }
   // "Kimetsu no Yaiba Movie 1: Mugenjou-hen", "Kimetsu no Yaiba: Mugenjou-hen Movie 1": the same words in another order.
   function sameWords(a, b) {
@@ -3007,7 +3298,9 @@
     if (result.drawn !== undefined && kinds.length && result.drawn !== kinds.indexOf(16) >= 0) return false;
     names = names || [movie.name || movie.title, movie.original_title, movie.original_name];
     var year = !movie.name && !!result.year && result.year === +String(movie.release_date || '').slice(0, 4);
-    var same = [result.title, result.original].concat(result.alt || []).some(function (r) { return r && names.some(function (n) { return sameName(r, n, !movie.name && !result.year) || !movie.name && n && sameFilm(r, n, year); }); });
+    // "Магическая битва 3 сезон: Смертельная миграция": a season with a name of its own.
+    var part = movie.name && /^(.{2,}?)\s+\d+\s*сезон\s*[:.—–-]/i.exec(result.title || '');
+    var same = [result.title, result.original, part && part[1]].concat(result.alt || []).some(function (r) { return r && names.some(function (n) { return sameName(r, n, !movie.name && !result.year) || !movie.name && n && sameFilm(r, n, year); }); });
     return same && sameYear(result, movie);
   }
   function sameYear(result, movie) {
@@ -3068,6 +3361,7 @@
   function qualityRank(label) { return label === '4K' ? 2160 : label === '2560×1068' ? 1439 : parseInt(label, 10) || 0; }
   function qualityOf(src, episode, done) {
     if (src === PARLORATE) return done(parQuality(episode) || '…');
+    if (src === DATAVEX) return done(episode.real || '720p');
     src.stream(episode, function (error, url, qualities) {
       var best = '';
       // 4K joined by the helper belongs to this episode, not to the voice-over.
@@ -3996,7 +4290,7 @@
     var cancelProbe, pendingPar = [], activeEp, updateVoices, probeDelay;
     // Each hidden player loads a separate JS bundle: only a voice-over's first episode is probed, and
     // only while the remote is idle (see parLastKey); a press cancels it and it is tried again later.
-    function needsPar(ep) { return ep && ep.frame && !ep.checked && ep !== activeEp && !parQuality(ep) && pendingPar.indexOf(ep) < 0; }
+    function needsPar(ep) { return ep && ep.frame && ep.audio === undefined && !ep.checked && ep !== activeEp && !parQuality(ep) && pendingPar.indexOf(ep) < 0; }
     function queuePar(ep, last) {
       if (needsPar(ep)) { if (last) pendingPar.push(ep); else pendingPar.unshift(ep); }
       clearTimeout(probeDelay);
@@ -4602,6 +4896,8 @@
       var rows = [], byKey = {};
       entries.forEach(function (e) {
         var k = voiceKey(e.voice.title), row = byKey[k], at = -1;
+        // "HDRezka Studio" and "HDRezka Studio (укр)" of Datavex are two voice-overs.
+        if (row && e.src === DATAVEX && !ruVoice(e) !== !row.entries.every(ruVoice)) row = byKey[k += ruVoice(e) ? '|ru' : '|uk'];
         if (!row) rows.push(row = byKey[k] = {title: e.voice.title, key: k, entries: []});
         row.entries.forEach(function (x, i) { if (x.src === e.src) at = i; });
         if (at < 0) row.entries.push(e);
@@ -4635,10 +4931,11 @@
     }
     // The same studio's voice-over on another site, not from Kodik, with this episode (number) or with all of them; null if none is known.
     function better(entries, voice, number) {
-      var key = voiceKey(voice.title);
+      var key = voiceKey(voice.title), ru = ruVoice({src: source, voice: voice});
       if (key.replace('sub:', '').length < 2) return null;
       var list = entries.filter(function (e) {
         var eps = e.voice.episodes;
+        if ((source === DATAVEX || e.src === DATAVEX) && ruVoice(e) !== ru) return false;
         return voiceKey(e.voice.title) === key && entryRank(e) > 0 && (!eps || !movie.name || (number === undefined ? eps.length >= (voice.episodes || []).length :
           eps.some(function (ep) { return +ep.number === +number && !ep.kodik; })));
       });
@@ -4793,15 +5090,15 @@
             $('.selectbox-item').each(function () {
               var el = $(this), name = $.trim(el.find('.selectbox-item__title').text());
               rows.forEach(function (row) {
-                if (name === row.title + (row.entries.every(ruVoice) ? ' (рос.)' : ''))
+                if (name === spoken(row.title) + (row.entries.every(ruVoice) ? ' (рос.)' : ''))
                   el.find('.selectbox-item__subtitle').text(row.entries.map(where).join(' · '));
               });
             });
           };
-          pick('Озвучка · сезон ' + S, rows.map(function (row) {
+          pick('Озвучка' + (movie.name ? ' · сезон ' + S : ''), rows.map(function (row) {
             var anime = row.entries.filter(function (e) { return e.src === ANIMELIB; })[0];
             function subtitle() { return row.entries.map(where).join(' · '); }
-            return {title: row.title + (row.entries.every(ruVoice) ? ' (рос.)' : UA_FLAG), subtitle: subtitle(), animeVoice: anime && anime.voice, animeSubtitle: subtitle, selected: !!now && key(now.title) === row.key, row: row};
+            return {title: spoken(row.title) + (row.entries.every(ruVoice) ? ' (рос.)' : UA_FLAG), subtitle: subtitle(), animeVoice: anime && anime.voice, animeSubtitle: subtitle, selected: isNow(row, now, key), row: row};
           }), function (a) {
             byHand = false;
             useEntry(bestEntry(a.row));
@@ -4811,10 +5108,20 @@
       });
       this.siteButton(S, now, collect, key, studios, where);
     };
+    // The language is told after the name: "Рус. Дублированный" is "Дублированный (рос.)".
+    function spoken(title) {
+      var t = String(title).replace(/^(?:рус|укр)\.\s+(?=\S)/i, '');
+      return t.charAt(0).toUpperCase() + t.slice(1);
+    }
+    // The row of the voice-over that is on: by the language too where a studio has two of them.
+    function isNow(row, now, key) {
+      return !!now && row.key.replace(/\|(?:ru|uk)$/, '') === key(now.title) && (row.key.slice(-3) === '|ru' ? ruVoice({src: source, voice: now}) :
+        row.key.slice(-3) === '|uk' ? !ruVoice({src: source, voice: now}) : source !== DATAVEX || !ruVoice({src: source, voice: now}) === !row.entries.every(ruVoice));
+    }
     this.siteButton = function (S, now, collect, key, studios, where) {
       filter.render().find('.filter--cs-site').off('hover:enter').on('hover:enter', function () {
         collect(S, function (entries) {
-          var row = studios(entries).filter(function (r) { return now && r.key === key(now.title); })[0];
+          var row = studios(entries).filter(function (r) { return isNow(r, now, key); })[0];
           if (!row) return Lampa.Noty.show('Цієї озвучки на інших сайтах немає');
           pick((now ? now.title : 'Озвучка') + ' — сайт', row.entries.map(function (e) {
             function subtitle() { return where(e).replace(shortSite(e.src), '').trim() || 'якість невідома'; }
@@ -5109,7 +5416,7 @@
       // The menu or another page opened while the stream is looked for: the video must not jump out over it.
       var here=_this.inActivity();
       function left(){return Lampa.Activity.active().activity!==_this.activity||here&&!_this.inActivity()}
-      if (src === PARLORATE) {
+      if (framed(src)) {
         clearTimeout(probeDelay); pendingPar.length = 0;
         if (cancelProbe) { cancelProbe(); cancelProbe = activeEp = null; }
         var currentSeason = season();
@@ -5122,8 +5429,10 @@
         if (!closeFrame) closeFrame = playParlorate(voice.episodes, index, timelineFor, voice.title, function () {
           closeFrame = null; queuePar();
           if (!destroyed) {
-            if (source === PARLORATE && voices[voiceIndex] === voice) {
-              paintPar();
+            if (source === src && voices[voiceIndex] === voice) {
+              if (src === PARLORATE) paintPar();
+              // What was seen, not what was promised.
+              else voice.episodes.forEach(function (e, i) { if (e.real) { voice.quality = e.real; scroll.render().find('.cs-anitube__quality').eq(i).text(e.real); } });
               scroll.render().find('.cs-anitube__timeline').each(function (i) {
                 try { $(this).empty().append(Lampa.Timeline.render(timelineFor(voice.episodes[i].number))); } catch (ignore) {}
               });
@@ -5143,7 +5452,7 @@
       function elsewhere(episode) {
         var e = null;
         if (!byHand && !manualSearch) gather(S, function (entries) {
-          e = better(entries.filter(function (x) { return x.src !== src && x.src !== PARLORATE && x.voice.episodes; }), voice, movie.name ? episode.number : 0);
+          e = better(entries.filter(function (x) { return x.src !== src && !framed(x.src) && x.voice.episodes; }), voice, movie.name ? episode.number : 0);
         }, 0);
         return e && {src: e.src, voice: e.voice, title: e.title, episode: e.voice.episodes.filter(function (ep) { return !movie.name || +ep.number === +episode.number; })[0]};
       }
