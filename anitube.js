@@ -610,18 +610,39 @@
   }
   // One studio, one row in the voice menu: the sites spell it differently ("Glass Moon" / "Glassmoon (UA)",
   // "Дубляжная" / "ТО Дубляжная", "AniDUB" / "AniDub Online", "Творческая студия МИР" / "мир",
-  // "AniLiberty (AniLibria)" / "AniLibria" / "AniLibria.TV"). Subtitles stay apart from the voice-over.
+  // "AniLiberty (AniLibria)" / "AniLibria" / "AniLibria.TV", "Tsukihana" / "Цукіхана"). Subtitles stay apart from the
+  // voice-over, and so does a dub that is marked as one: One Piece has both "SaloVpalo" and "SaloVpalo DUB" on one site.
   function voiceKey(title) {
-    var t = String(title || '').toLowerCase(), subs = /субтитр|subtitles/.test(t);
-    t = t.replace(/[|.]?\s*(?:субтитри|субтитры|субтитр\S*|subtitles)/g, ' ')
-      .replace(/\([^)]*\)/g, ' ')
-      .replace(/\b(?:ukr|ua)\b|укр\S*/g, ' ')
-      .replace(/^\s*(?:то|тс|творческая студия|творча студія|студия|студія)\s+/, ' ')
+    var t = String(title || '').toLowerCase().replace(/[ʼ’'`]/g, ''), subs = /[cс]убтитр|subtitles|(?:^|[\s|._-])subs?\s*$/.test(t);
+    var DUB = /(^|[\s|#(\[])(?:дуб(?:\.|ляж|льован[^\s)\]]*)?|dub)(?=$|[\s|#)\]])/g, dub, bare, kind;
+    // "Субтитри" may begin with a Latin "c".
+    t = t.replace(/[|.]?\s*(?:[cс]убтитр[^\s|)]*|subtitles)/g, ' ').replace(/(?:^|[\s|._-])subs?\s*$/, ' ').replace(/укр[а-яіїєґ.]*/g, ' ');
+    dub = t !== (t = t.replace(DUB, '$1 '));
+    t = t.replace(/\([^)]*\)/g, ' ').replace(/\b(?:ukr|ua)\b/g, ' ');
+    // No studio is named, only the kind: "Двохгол. зак." / "Двоголосий закадровий", "Укр. Дуб." / "Дубляж" / "професійний
+    // дубльований". These keys are the only ones in Cyrillic: the studio "Dubляж" is not a dub.
+    bare = t.replace(/[^a-zа-яіїєґё0-9]+/g, ' ').trim();
+    kind = /^(проф\S* |аматор\S* )?(одно|дво|багато)х?гол\S*(?: зак\S*)?$/.exec(bare);
+    if (!subs && kind) return (kind[1] || '').slice(0, 4) + kind[2] + 'голосий' + (dub ? ':dub' : '');
+    if (!subs && dub && /^(?:проф\S*)?$/.test(bare)) return 'дубляж';
+    t = t.replace(/^[\s#«"]*(?:то|тс|творческая студия|творча студія|студия|студія|студії)\s+/, ' ')
       .replace(/[\s.]+(?:online|tv)\s*$/, ' ')
-      .replace(/[^a-zа-яіїєґё0-9]+/g, '');
-    if (t === 'aniliberty') t = 'anilibria';
+      // "Цукіхана" is "Tsukihana", "Постмодерн" is "Postmodern".
+      .replace(/([иіїы])[йї]/g, '$1').replace(/([иії])я/g, '$1а').replace(/[а-яіїєґё]/g, function (c) { return LATIN[c]; })
+      .replace(/[^a-z0-9]+/g, '').replace(/prodaksh[ei]?n$/, 'production')
+      // "HDrezka Studio" is "HDrezka"; what is short without the word keeps it ("NewStudio", "ICTV").
+      .replace(/^(.{4,})(?:studios?|studia|project)$/, '$1').replace(/^(.{5,})tv$/, '$1');
+    t = SAME_STUDIO[t] || t;
+    // These two make nothing but dubs.
+    if (dub && t !== 'postmodern' && t !== 'ledoyen') t += ':dub';
     return (subs ? 'sub:' : '') + t;
   }
+  var LATIN = {'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'ґ': 'g', 'д': 'd', 'е': 'e', 'є': 'e', 'ё': 'e', 'ж': 'zh', 'з': 'z', 'и': 'i', 'і': 'i', 'ї': 'i', 'й': 'i', 'к': 'k', 'л': 'l', 'м': 'm',
+    'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u', 'ф': 'f', 'х': 'h', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'sch', 'ъ': '', 'ы': 'i', 'ь': '', 'э': 'e', 'ю': 'iu', 'я': 'ia'};
+  // What no rule of spelling tells. "Inari"/"InariDuB", "FanVoxUA"/"FanWoxUA", "НЗП"/"НеЗупиняйПродакшн", "AMC"/"АМС" and Bamboo stand under the same titles
+  // with as many episodes, one name on some sites and the other on the rest, never both on one (looked at 26.12.2026).
+  var SAME_STUDIO = {aniliberty: 'anilibria', inaridub: 'inari', fanwoxua: 'fanvoxua', klankaizoku: 'clankaizoku', bambooanime: 'bambooua', nzp: 'nezupiniaiproduction', ams: 'amc', tiutazasho: 'tutazasho',
+    leduaen: 'ledoyen', leduaien: 'ledoyen', ledoien: 'ledoyen', postmodernproduction: 'postmodern', postmodernpostproduction: 'postmodern'};
   function ruVoice(e) { return e.src.russian && !/\(UA\)|\bUKR\b|укр/i.test(e.voice.title); }
 
   function parLegacy(d) {
@@ -1729,16 +1750,31 @@
           if (!h || !/^https:\/\/uafix\.net\/(films|serials|anime|cartoons|dorama)\//.test(href)) return;
           // "Українська / Original / English"; the search page shows no year.
           var names = (h.textContent || '').split(' / ').map(function (s) { return s.trim(); });
-          // "Наруто Фільм 1", "Наруто 8 / … the Movie: …" stood in the series' list as its first episode.
-          out.push({title: names[0], original: names[1], alt: names.slice(2), year: 0, season: 1, film: /(^|[^а-яіїєґ])фільм|\bmovie\b/i.test(h.textContent), id: href});
+          // "Наруто Фільм 1", "Наруто 8 / … the Movie: …" stood in the series' list as its first episode. The rest tells only its page (dated).
+          out.push({title: names[0], original: names[1], alt: names.slice(2), year: 0, season: 1, film: /\/films\//.test(href) || /(^|[^а-яіїєґ])фільм|\bmovie\b/i.test(h.textContent) || undefined, id: href});
         });
         done(null, out);
       }, 'do=search&subaction=search&story=' + encodeURIComponent(query));
     },
+    // "Дюна (фільм 1984)", "Шрек 4: Назавжди (мультфільм 2010)", "Серіал Дюна. Пророцтво (2024)"; an anime film is "повнометражний".
+    dated: function (t, done) {
+      request(t.id, function (error, page) {
+        var title = !error && (/property="og:title" content="([^"]*)/.exec(page) || [])[1] || '', about = !error && (/property="og:description" content="([^"]*)/.exec(page) || [])[1] || '';
+        var year = /\((?:[^()]*\s)?((?:19|20)\d\d)\)/.exec(title);
+        if (year) t.year = +year[1];
+        if (/\((?:мульт)?фільм\s/i.test(title) || /повнометражн/i.test(about)) t.film = true;
+        else if (/серіал/i.test(title)) t.film = false;
+        if (!error) t.kept = page;   // the voice-overs are read from it
+        done();
+      });
+    },
     // Episode pages list the whole season (the season page shows only the latest 20).
     // Prefer named voice-overs from the shared playlist, keep uncovered seasons lazy.
     voices: function (item, done) {
-      request(item.id, function (error, page) {
+      var kept = item.kept;
+      item.kept = '';
+      if (kept) read(null, kept); else request(item.id, read);
+      function read(error, page) {
         if (error) return done(error);
         if (otherShow(item, page)) return done(OTHER_SHOW);
         var doc = html(page), seasons = [];
@@ -1786,7 +1822,7 @@
           done(voices.length ? null : error || 'на сторінці немає серій', voices);
         });
         UAFLIX.playlist(page, function (list) { done(null, list.length ? list : film); });
-      });
+      }
     },
     playlist: function (page, done) {
       var frame = /<iframe\b[^>]*\ssrc\s*=\s*["']https:\/\/zetvideo\.net\/serial\/(\d+)\/?["']/i.exec(page);
@@ -1932,6 +1968,12 @@
       if (n && off < 0.2 && (!found || off < near)) { found = name; near = off; }
     });
     return found;
+  }
+  // The size of a decoded picture as the sites and the phone name it: a wide film (1920x874) is 1080p by its width, not "874p".
+  function sizeName(w, h) {
+    var size = Math.max(Math.min(w, h), Math.round(Math.max(w, h) * 9 / 16)), name = '';
+    [2160, 1440, 1080, 900, 720, 576, 480, 360, 240].forEach(function (n) { if (Math.abs(size - n) / n < 0.04) name = n === 2160 ? '4K' : n + 'p'; });
+    return name || (size ? size + 'p' : '');
   }
   // Lampa ticks the quality whose name is on the button, and the button has the real size of the picture (see meter): nothing was ticked.
   // For the moment the menu is made the button says the name.
@@ -2226,7 +2268,10 @@
   // A title page with an HDVB player (Eneyida, UASerials): the player's Playerjs playlist. Series have
   // /embed/ or /embd/, films /vid/; the page's trailer is HDVB too (/trailer/, or /vid/…?tr=1) and is not taken.
   function hdvbVoices(item, name, done) {
-    request(item.id, function (error, text) {
+    var kept = item.kept;
+    item.kept = '';
+    if (kept) got(null, kept); else request(item.id, got);
+    function got(error, text) {
       if (!error && otherShow(item, text)) return done(OTHER_SHOW);
       var embed = !error && /<iframe[^>]+?(?:data-)?src="(https:\/\/hdvbua\.pro\/(?:embed|embd|vid)\/(?![^"]*[?&;]tr=1)[^"]+)"/.exec(text);
       if (error || !embed) return done(error || 'на сторінці немає плеєра HDVB');
@@ -2239,10 +2284,11 @@
         if (dub && list.length === 1) list[0].dub = dub[1].replace('дубряж', 'дубляж').replace(/\s*\|\s*/g, ', ').trim();
         done(null, list);
       });
-    });
+    }
   }
   // UASerials (uaserials.my, Ukrainian series and films): a DLE site with the HDVB player, like Eneyida.
-  // Its search shows the Ukrainian and the original name, no year.
+  // Its search shows the Ukrainian and the original name, neither the year nor the kind: "Дюна" of 1984 stood for that of 2021,
+  // and «Ідеальний світ», a film of 1993, for the Chinese series. Both are on the page ("dated" is called by readAliases).
   var UASERIALS = {
     name: 'uaserials', title: 'UASerials', site: 'https://uaserials.my',
     search: function (query, done) {
@@ -2257,6 +2303,21 @@
           out.push({title: title, original: o ? (o.textContent || '').trim() : '', year: 0, season: seasonOf(title), id: a.getAttribute('href')});
         });
         done(null, out);
+      });
+    },
+    dated: function (t, done) {
+      request(t.id, function (error, page) {
+        if (!error) {
+          var kinds = (/>Жанр:<\/span>([\s\S]*?)<\/li>/.exec(page) || [])[1] || '', film = />(?:Фільм|Мультфільм)</.test(kinds), series = /серіал/i.test(kinds), season = /(?:^|[^\d–-])(\d+) сезон/.exec((/property="og:title" content="([^"]*)/.exec(page) || [])[1] || '');
+          t.year = +((/\/year\/(\d{4})/.exec(page) || [0, 0])[1]);
+          // "Аніме" is said of both.
+          if (film !== series) t.film = film;
+          // "Гра в кальмара (3 сезон, 2025)" is only "Гра в кальмара" in the search; "1-13 сезон" is the whole show.
+          if (season && +season[1] > 1) t.season = +season[1]; else t.whole = true;
+          // The voice-overs are read from the same page: it is not asked for twice.
+          t.kept = page;
+        }
+        done();
       });
     },
     voices: function (item, done) { hdvbVoices(item, 'UASerials', done); },
@@ -2924,6 +2985,9 @@
   function readAliases(src, all, movie, names, done) {
     var began = parseInt(movie.release_date || movie.first_air_date, 10) || 0;
     function far(t) { return began && t.year ? Math.abs(t.year - began) : 1; }
+    // The search told no year: those that fit by the name are looked into before one of them is taken. A page of a later season has a year of its own.
+    var undated = src.dated ? all.filter(function (t) { return !t.year && (t.season || 1) === 1 && matches(t, movie, names); }).slice(0, 5) : [], wait = undated.length;
+    if (wait) return undated.forEach(function (t) { src.dated(t, function () { if (!matches(t, movie, names)) t.kept = ''; if (!--wait) done(); }); });
     // Only a later part ("Покемон: X и Y" for the first Pokémon) is not yet the title.
     function found() { return all.some(function (t) { return far(t) <= 1 && matches(t, movie, names); }); }
     if (found()) return done();
@@ -2996,6 +3060,7 @@
         });
       }(0));
       function found() {
+        all.forEach(function (t) { t.showYear = serial ? parseInt(movie.first_air_date, 10) || 0 : 0; });
         var fit = all.filter(function (t) { return matches(t, movie, names.all); });
         fit = fit.filter(exact).concat(fit.filter(function (t) { return !exact(t); }));
         var t = serial ? fit.filter(function (x) { return (x.season || 1) === S; })[0] || fit[0] : fit[0];
@@ -4613,8 +4678,10 @@
               var site = avail[e.src.name].quality;
               // Read by a hidden player only while the menu is on the TV.
               if (e.src === PARLORATE && !e.voice.quality) site = e.voice.episodes && e.voice.episodes[0] && parQuality(e.voice.episodes[0]) || 'до 1080p';
+              // AnimeLib tells the best of the whole title: of this voice-over it is a promise until its own files are read.
+              var ep = e.src === ANIMELIB && !e.voice.kodik && (e.voice.episodes || [])[0], real = ep && labelCache[ep.id + '|' + ep.team];
               return {entry: e, title: e.voice.title, site: e.src.title, source: e.src.name, russian: !!ruVoice(e), subs: !!e.voice.subs, kodik: !!e.voice.kodik,
-                quality: e.voice.quality || (e.voice.asked || site === '4K' ? '' : site || ''), checked: !!(e.voice.quality || e.voice.asked),
+                quality: ep ? real && real.label !== '—' ? real.label : e.voice.quality ? 'до ' + e.voice.quality : '' : e.voice.quality || (e.voice.asked || site === '4K' ? '' : site || ''), checked: !!(e.voice.quality || e.voice.asked),
                 episodes: (e.voice.episodes || []).map(function (ep) { return ep.number; })};
             }));
           });
@@ -4962,7 +5029,7 @@
         }
         if(i<0)return;
         var h=video.videoHeight,w=video.videoWidth;
-        var label=e.type==='loadstart'||!h?'…':(w===3840&&h===2160?'4K':w===2560&&h===1068?'2560×1068':h+'p');
+        var label=e.type==='loadstart'||!h?'…':w===2560&&h===1068?'2560×1068':sizeName(w,h);
         var panelLabel=label;
         function paint(){
           if(currentPlay!==requestId||destroyed||Lampa.Player.playdata()!==work)return;
@@ -4971,6 +5038,8 @@
           });
         }
         paint();clearTimeout(timer);timer=setTimeout(paint,250);
+        // Back from the player the focus is on the episode that was on, also when the phone or the player itself has chosen it.
+        if(e.type==='playing'&&voices[voiceIndex]===voice&&source===src)last=scroll.render().find('.cs-anitube')[i]||last;
         if(e.type==='loadedmetadata'||label==='…'||(previous===label&&lastIndex===i))return;
         previous=label;lastIndex=i;
         var ep=voice.episodes[i];
@@ -5301,7 +5370,7 @@
       // webOS runs Lampa without the scroll mask: a long menu's half-scrolled top row sat glued to its title.
       // A gap and a line under the title, and the list clipped below it.
       '.selectbox__head{padding-bottom:.9em;border-bottom:1px solid rgba(255,255,255,.12)}.selectbox__body{overflow:hidden}' +
-      '.cs-anitube{position:relative;display:flex;background:rgba(0,0,0,.3);border-radius:.3em;margin-bottom:1.5em}' +
+      '.cs-anitube{position:relative;display:flex;background:rgba(0,0,0,.3);border-radius:.3em;margin:0 1.5em 1.5em}' +
       '.cs-anitube.focus::after{content:"";position:absolute;top:-.5em;left:-.5em;right:-.5em;bottom:-.5em;border:.3em solid #fff;border-radius:.7em}' +
       '.cs-anitube__img{position:relative;width:13em;min-height:7.3em;flex-shrink:0;background:rgba(0,0,0,.3);border-radius:.3em;overflow:hidden}' +
       '.cs-anitube__img img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .3s}' +
@@ -5315,7 +5384,7 @@
       '.cs-anitube__footer{display:flex;justify-content:space-between;align-items:center;margin-top:auto}' +
       '.cs-anitube__quality{padding:.1em .5em;border:.1em solid rgba(255,255,255,.6);border-radius:.3em;font-size:.9em}' +
       '.cs-anitube__quality:empty{display:none}' +
-      '.cs-anitube-note{opacity:.7;margin:0 0 1.2em;font-size:1.2em}' +
+      '.cs-anitube-note{opacity:.7;margin:0 1.25em 1.2em;font-size:1.2em}' +
       '.cs-head .simple-button--filter{flex-direction:column;align-items:flex-start;justify-content:center;padding-top:.3em;padding-bottom:.3em}' +
       '.cs-head .simple-button--filter>span{font-size:.62em;opacity:.55;line-height:1.15;margin:0}' +
       '.cs-head .simple-button--filter>div{background:none!important;padding:0!important;margin:0!important;font-size:1.3em;line-height:1.2;max-width:15em;width:auto;flex-shrink:0;color:inherit}' +
