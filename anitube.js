@@ -484,7 +484,7 @@
   // yummyanime.tv (Russian titles): a DLE site; the title page's player slot "Kodik" comes from its
   // controller.php as a Kodik serial page with all voice-overs.
   var YUMMY = {
-    name: 'yummy', title: 'YummyAnime', site: 'https://yummyanime.tv', russian: true,
+    name: 'yummy', title: 'YummyAnime', site: 'https://yummyanime.tv', russian: true, wide: true,
     search: function (query, done) {
       request(YUMMY.site + '/index.php?do=search', function (error, text) {
         if (error) return done(error);
@@ -551,7 +551,7 @@
     return list;
   }
   var PARLORATE = {
-    name: 'parlorate', title: 'YummyAnime · Parlorate', russian: true, search: YUMMY.search, queries: YUMMY.queries, aliases: YUMMY.aliases,
+    name: 'parlorate', title: 'YummyAnime · Parlorate', russian: true, wide: true, search: YUMMY.search, queries: YUMMY.queries, aliases: YUMMY.aliases,
     voices: function (item, done) {
       request(item.id, function (error, page) {
         var id = !error && /data-player-anime-id="(\d+)"/.exec(page);
@@ -1404,7 +1404,7 @@
   // animelib.org (Russian site): its JSON API through our helper (it wants the site's Referer); every
   // episode lists a Kodik player per voice-over team.
   var ANIMELIB = {
-    name: 'animelib', title: 'AnimeLib', api: HELPER + '/animelib/api', russian: true, native: true,
+    name: 'animelib', title: 'AnimeLib', api: HELPER + '/animelib/api', russian: true, native: true, wide: true,
     search: function (query, done) {
       animelibAsk('/anime?q=' + encodeURIComponent(query), function (error, data) {
         if (error) return done(error);
@@ -1659,17 +1659,19 @@
   // YummyAni (yummyani.me, Russian): the site's public API api.yani.tv lists every episode of every
   // voice-over with its player; Kodik and Aksor ones are taken.
   var YANI = {
-    name: 'yani', title: 'YummyAni', api: 'https://api.yani.tv', russian: true,
+    name: 'yani', title: 'YummyAni', api: 'https://api.yani.tv', russian: true, wide: true,
     // The API names titles in the asking browser's language; the TV asks for Ukrainian, which gives the
     // site's own Ukrainian names, unlike TMDB's — Russian ones match TMDB's Russian alternative title.
     search: function (query, done) {
       getJson(YANI.api + '/search?q=' + encodeURIComponent(query) + '&limit=20', function (error, data) {
         if (error) return done(error);
         done(null, ((data && data.response) || []).map(function (a) {
-          return {title: a.title, year: a.year || 0, season: seasonMark([a.title]), id: a.anime_id};
+          return {title: a.title, year: a.year || 0, season: seasonMark([a.title]), film: {movie: true, tv: false}[a.type && a.type.alias], id: a.anime_id};
         }));
       }, 'ru');
     },
+    // Its search shows one name of a title; the others are on its page.
+    names: function (item, done) { getJson(YANI.api + '/anime/' + item.id, function (error, data) { done(!error && data && data.response && data.response.other_titles || []); }, 'ru'); },
     voices: function (item, done) {
       getJson(YANI.api + '/anime/' + item.id + '/videos', function (error, data) {
         if (error) return done(error);
@@ -2265,6 +2267,19 @@
     queries: function (n) { return [n.uk, n.en, n.romaji]; },
     stream: function (episode, done) { (/^https?:\/\/ashdi\.vip\//.test(episode.file) ? ashdiHls : hlsVariants)(episode.file, done); }
   };
+  // A player that names no studio: its voice-over is called as the page says ("Le Doyen | Дубляж", "LeDoyen # DUB", "професійний
+  // дубльований"), not by the site. One studio is then one row, however many sites have it.
+  function heard(list, name, page) {
+    var said = /(?:Озвучення|Звук):?\s*(?:<\/?[^>]+>\s*)*([^<]{3,90})</.exec(page), kind = '', studio = '';
+    if (!said || list.some(function (v) { return v.title !== name; })) return list;
+    said[1].replace(/&amp;/g, '&').replace(/&#0?39;|&rsquo;/g, "'").split('+')[0].split(/\s*[|#]\s*/).forEach(function (t) {
+      t = t.trim();
+      var k = /дубл|дубляж|^dub$/i.test(t) ? 'Дубляж' : /багатогол|^mvo$/i.test(t) ? 'Багатоголосий' : /двогол|^dvo$/i.test(t) ? 'Двоголосий' : /одногол|^avo$/i.test(t) ? 'Одноголосий' : /закадр|голос|субтитр|оригінал/i.test(t) ? ' ' : '';
+      if (k) kind = kind || k.trim(); else studio = studio || t.replace(/^(?:студія|студия)\s+/i, '').split(/\s*,\s*/)[0];
+    });
+    if (studio || kind) list.forEach(function (v) { v.title = studio || kind; if (studio && kind) v.dub = kind.toLowerCase(); });
+    return list;
+  }
   // Kinotron (kinotron.tv: Ukrainian dramas, series, films): a DLE site whose title page holds an ASHDI player with all
   // the seasons, as AnimeUA's. The search shows the Ukrainian name, the year it began and the kind; the original name is on the page.
   var KINOTRON = {
@@ -2284,9 +2299,114 @@
       }, 'do=search&subaction=search&story=' + encodeURIComponent(query));
     },
     aliases: firstOriginal,
-    voices: function (item, done) { request(item.id, function (error, page) { if (error) return done(error); ashdiVoices(page, 'Kinotron', done); }); },
+    voices: function (item, done) { request(item.id, function (error, page) { if (error) return done(error); ashdiVoices(page, 'Kinotron', function (error, list) { done(error, list && heard(list, 'Kinotron', page)); }); }); },
     queries: function (n) { return [n.uk, n.en, n.romaji]; },
     stream: function (episode, done) { ashdiHls(episode.file, done); }
+  };
+  // Lavakino (lavakino.cc: Ukrainian films, series, cartoons, anime): a DLE site; a title page has several players, of which
+  // ASHDI's and HDVB's are read here. The search shows only the Ukrainian name; the original one and the year are on the page.
+  var LAVAKINO = {
+    name: 'lavakino', title: 'Lavakino', site: 'https://lavakino.cc', pages: {},
+    search: function (query, done) {
+      request(LAVAKINO.site + '/index.php?do=search', function (error, text) {
+        if (error) return done(error);
+        var found = [], left, words = skeleton(query);
+        function close(title) { var own = skeleton(title); return 2 * words.filter(function (w) { return own.indexOf(w) >= 0; }).length / (words.length + own.length || 1); }
+        [].forEach.call(html(text).querySelectorAll('a.short-title[href]'), function (a) {
+          var id = a.getAttribute('href'), title = (a.textContent || '').trim();
+          if (!/^https:\/\/lavakino\.cc\/\d+-[^\/]+\.html$/.test(id)) return;
+          found.push({title: title, alt: said(title), year: 0, season: seasonOf(title), whole: !/сезон/i.test(title), id: id, near: close(title)});
+        });
+        // By the Ukrainian name the nearest come first ("Дюна" before "Дюна: Частина третя"); by the original one a title of any name may be it.
+        found = found.map(function (t, i) { return {t: t, at: i - t.near * 1000}; }).sort(function (a, b) { return a.at - b.at; }).slice(0, 6).map(function (x) { return x.t; });
+        left = found.length;
+        if (!left) return done(null, []);
+        found.forEach(function (t) {
+          LAVAKINO.page(t.id, function (error, page) {
+            if (!error) {
+              t.year = +((/itemprop="copyrightYear">\s*(\d{4})/.exec(page) || /<h1[^>]*>[^<]*\((\d{4})\)/.exec(page) || [0, 0])[1]);
+              t.alt = t.alt.concat(said((/itemprop="alternateName">([^<]+)</.exec(page) || [])[1]));
+            }
+            if (!--left) done(null, found);
+          });
+        });
+      }, 'do=search&subaction=search&story=' + encodeURIComponent(query));
+    },
+    page: function (id, done) {
+      if (LAVAKINO.pages[id]) return done(null, LAVAKINO.pages[id]);
+      request(id, function (error, page) {
+        // Only what is needed of it is kept: the head with the names and the players.
+        if (!error) page = LAVAKINO.pages[id] = page.slice(Math.max(0, page.indexOf('<h1')), page.indexOf('<h1') + 9000) + (page.match(/<iframe[^>]+>/g) || []).join('');
+        done(error, page);
+      });
+    },
+    voices: function (item, done) {
+      LAVAKINO.page(item.id, function (error, page) {
+        if (error) return done(error);
+        if (otherShow(item, page)) return done(OTHER_SHOW);
+        ashdiVoices(page, 'Lavakino', function (error, list) {
+          if (!error && list.length) return done(null, heard(list, 'Lavakino', page));
+          hdvbVoices(item, 'Lavakino', function (error, list) { done(error, list && heard(list, 'Lavakino', page)); });
+        });
+      });
+    },
+    queries: function (n) { return [n.uk, n.en]; },
+    stream: function (episode, done) { (/^https?:\/\/ashdi\.vip\//.test(episode.file) ? ashdiHls : hlsVariants)(episode.file, done); }
+  };
+  // KinoUkr (kinoukr.tv: Ukrainian films, series, cartoons): a DLE site whose pages have ASHDI's player and Tortuga's. Its
+  // search is for people only, so titles are found by its own list of pages (sitemap), as on AniTube.
+  var KINOUKR = {
+    name: 'kinoukr', title: 'KinoUkr', site: 'https://kinoukr.tv', map: null, shut: 0,
+    // [address, "|sntmntln|cnnst|"]: read in parts, nine thousand of them would stop the picture.
+    list: function (done) {
+      if (KINOUKR.map) return done(null);
+      if (Date.now() < KINOUKR.shut) return done('сайт не відповідає як слід');
+      request(KINOUKR.site + '/news_pages.xml', function (error, text) {
+        var links = !error && text.match(/\/\d+-[a-z0-9-]+\.html/g), out = [];
+        if (!links) { KINOUKR.shut = Date.now() + 600000; return done(error || 'сайт не відповідає як слід'); }
+        (function part(i) {
+          for (var end = Math.min(i + 700, links.length); i < end; i++) out.push([links[i], '|' + skeleton(links[i].replace(/^\/\d+-|\.html$/g, '')).join('|') + '|']);
+          if (i < links.length) return setTimeout(function () { part(i); }, 0);
+          KINOUKR.map = out;
+          done(null);
+        }(0));
+      });
+    },
+    search: function (query, done) {
+      var words = skeleton(query);
+      if (!words.length) return done(null, []);
+      KINOUKR.list(function (error) {
+        if (error) return done(error);
+        var found = KINOUKR.map.map(function (t) {
+          var same = words.filter(function (w) { return t[1].indexOf('|' + w + '|') >= 0; }).length;
+          return {href: t[0], score: same && 2 * same / (words.length + t[1].split('|').length - 2)};
+        }).filter(function (t) { return t.score > 0.6; }).sort(function (a, b) { return b.score - a.score; }).slice(0, 4), left = found.length, out = [];
+        if (!left) return done(null, []);
+        found.forEach(function (t, i) {
+          var id = KINOUKR.site + t.href;
+          request(id, function (error, page) {
+            var head = !error && /<h1[^>]*>([^<]+)</.exec(page);
+            if (head) out[i] = {title: head[1].replace(/&#0?39;|&rsquo;/g, "'").trim(), alt: firstOriginal(page), year: +((/\/xfsearch\/year\/(\d{4})/.exec(page) || [0, 0])[1]), season: seasonOf(head[1]), whole: !/сезон/i.test(head[1]), id: id};
+            if (!--left) done(null, out.filter(Boolean));
+          });
+        });
+      });
+    },
+    voices: function (item, done) {
+      request(item.id, function (error, page) {
+        if (error) return done(error);
+        if (otherShow(item, page)) return done(OTHER_SHOW);
+        ashdiVoices(page, 'KinoUkr', function (error, list) {
+          if (!error && list.length) return done(null, heard(list, 'KinoUkr', page));
+          // The last Tortuga is the trailer.
+          var tortuga = page.match(/https:\/\/tortuga\.tw\/(?:embed|vod)\/\d+/g) || [];
+          if (tortuga.length < 2) return done(error || 'на сторінці немає плеєра');
+          tortugaFile(tortuga[0], function (error, file) { done(error, error ? null : heard(tortugaVoices(file, 'KinoUkr'), 'KinoUkr', page)); });
+        });
+      });
+    },
+    queries: function (n) { return [n.uk, n.en]; },
+    stream: function (episode, done) { (/^https?:\/\/ashdi\.vip\//.test(episode.file) ? ashdiHls : hlsVariants)(episode.file, done); }
   };
   // doramma-klub.ru (dramas in Russian): of its players only Kodik's can be read here, 720p at most, so it is the last resort
   // for the dramas nobody has in Ukrainian. The address ends with the year.
@@ -2490,7 +2610,7 @@
         var found = [];
         [].forEach.call(html(text).querySelectorAll('.search_top h3 a[href]'), function (a) {
           // Not persons, trailers or titles taken down ("abuse").
-          if (found.length < 6 && /^https:\/\/moviestape\.lat\/(katalog_filmiv|katalog_serialiv|multfilmy|multserialy|anime|dokumentalni)[a-z_]*\/[^"]*\d+-[^\/]+\.html$/.test(a.getAttribute('href'))) {
+          if (found.length < 6 && /^https:\/\/moviestape\.lat\/(katalog_[a-z]+|newmovies|multfilmy|multserialy|anime|dokumental[a-z]+)[a-z_]*\/[^"]*\d+-[^\/]+\.html$/.test(a.getAttribute('href'))) {
             found.push({title: (a.textContent || '').trim(), year: 0, season: 1, id: a.getAttribute('href')});
           }
         });
@@ -2529,7 +2649,8 @@
       if (MOVIESTAPE.pages[item.id]) return read(null, MOVIESTAPE.pages[item.id]);
       request(item.id, read);
     },
-    queries: function (n) { return [n.uk]; },
+    // "Angry Birds у кіно" there is "Angry Birds в кіно", and its search wants every word.
+    queries: function (n) { return [n.uk, n.en, /(^| )[уУвВ] /.test(n.uk || '') ? n.uk.replace(/(^| )([уУвВ]) /g, function (t, a, c) { return a + {'у': 'в', 'в': 'у', 'У': 'В', 'В': 'У'}[c] + ' '; }) : '']; },
     // One MP4, no qualities to offer; a check reads its picture size from the file's first kilobyte.
     stream: function (episode, done, checking) {
       if (!checking || !episode.file) return done(episode.file ? null : 'немає відео', episode.file, null);
@@ -2700,38 +2821,63 @@
   // Makhno (сервер Bandera, 404 з 09.12.2026) і UFDub (ufdub.com не відповідає) прибрано зі списку 09.12.2026;
   // їхній код лишився — повернути, дописавши назад у SOURCES, якщо оживуть.
   // UAFlix — після Eneyida/UASerials/Serialno: його не дивляться (переклад і озвучка найгірші), 18.12.2026.
-  var SOURCES = [ANITUBE, ANIMEON, MIKAI, ANIMEUA, ENEYIDA, UASERIALS, SERIALNO, UAFLIX, KINOTRON, MOVIESTAPE, BAMBOO, UNIMAY, UFDUB, ANILIBRIA, ANIMELIB, YANI, YUMMY, DORAMMA];
+  var SOURCES = [ANITUBE, ANIMEON, MIKAI, ANIMEUA, ENEYIDA, UASERIALS, SERIALNO, UAFLIX, KINOTRON, LAVAKINO, KINOUKR, MOVIESTAPE, BAMBOO, UNIMAY, UFDUB, ANILIBRIA, ANIMELIB, YANI, YUMMY, DORAMMA];
   var system = window.webOSSystem || window.PalmSystem;
   if (system && system.identifier === 'com.claudespace.lampa2') SOURCES.splice(SOURCES.indexOf(YUMMY), 0, PARLORATE);
 
   // Sites search descriptions too, so a result counts only when one of its names matches the card's and its
   // year fits: a film within a year, a series from its first year on (later seasons come later).
   function plain(name) {
-    return String(name || '').toLowerCase().replace(/[ʼ’'`]/g, '').replace(/\(?\s*\d+\s*сезон\s*\)?|(^|\s)сезон\s*\d+|\(\s*фільм\s*\)/g, ' ')
+    return String(name || '').toLowerCase().replace(/[ʼ’'`]/g, '').replace(/ё/g, 'е').replace(/ґ/g, 'г')
+      // "Pokémon", "Ikkyū-san"; "HUNTER×HUNTER", "Охотник х Охотник" with a Cyrillic letter.
+      .replace(/[ß-öø-ž]/g, function (c) { return c.normalize ? c.normalize('NFD').charAt(0) : c; }).replace(/×|(^|\s)[хx](?=\s|$)/g, ' x ')
+      // "у кіно" and "в кіно", "Рік і Морті" and "Рік та Морті" are one name.
+      .replace(/(^|\s)у(?=\s)/g, '$1в').replace(/(\s)(?:та|й)(?=\s)/g, '$1і')
+      .replace(/\(?\s*\d+\s*сезон\s*\)?|(^|\s)сезон\s*\d+|\(\s*фільм\s*\)/g, ' ')
       // Kana, kanji and hangul stay: an original Japanese name is often the only one to match.
       .replace(/[^0-9a-zа-яіїєґё぀-ヿ㐀-鿿가-힯]+/g, ' ').trim();
   }
   // Equal names, or one continuing the other ("Магічна битва" — "Магічна битва 0"). A shorter name may
   // be continued only by a season, part or film mark: "From" is not "From Old Country Bumpkin…".
   var SEQUEL = /^(\d+|[ivx]+|сезон|season|частина|часть|part|фільм|фильм|film|movie|the movie|tv|ova|ona|special|спешл)( |$)/;
-  function sameName(a, b) {
+  function sameName(a, b, film) {
     a = plain(a); b = plain(b);
     if (!a || !b) return false;
-    if (a === b) return true;
+    if (a === b || sameWords(a, b)) return true;
     var short = a.length < b.length ? a : b, long = short === a ? b : a;
     if (long.indexOf(short + ' ') !== 0) return false;
-    return SEQUEL.test(long.slice(short.length + 1));
+    long = long.slice(short.length + 1);
+    // Another part of a film is another film: without a year in the search only a word may follow, no number.
+    return SEQUEL.test(long) && !(film && /\d|^[ivx]+( |$)|част|part/.test(long));
+  }
+  // "Kimetsu no Yaiba Movie 1: Mugenjou-hen", "Kimetsu no Yaiba: Mugenjou-hen Movie 1": the same words in another order.
+  function sameWords(a, b) {
+    a = a.split(' '); b = b.split(' ');
+    return a.length > 2 && a.length === b.length && a.sort().join(' ') === b.sort().join(' ');
+  }
+  // A film is named with "Фильм" or without, and with the name of its series before it or alone ("Евангелион: Конец
+  // Евангелиона"): the latter only for the very year.
+  function sameFilm(a, b, year) {
+    function bare(t) { return plain(t).replace(/(^| )(?:the movie|movie|film|фильм|фільм|кино|кіно|gekijouban|gekijoban)(?= |$)/g, '').trim(); }
+    function tail(t) { return plain(/:\s/.test(t) ? String(t).split(/:\s+/).pop() : ''); }
+    var x = bare(a), y = bare(b);
+    if (x && (x === y || sameWords(x, y))) return true;
+    return year && [[tail(a), plain(b)], [tail(b), plain(a)]].some(function (p) { return p[0] === p[1] && / /.test(p[0]) && p[0].length > 7; });
   }
   function matches(result, movie, names) {
     // Found by the card's own TMDB number.
     if (result.tmdb) return true;
     // A film is not a season of the series ("Магічна битва: 0 Фільм").
-    if (result.film && movie.name) return false;
+    if (result.film && movie.name || result.film === false && !movie.name) return false;
+    // "Дораэмон (2005)" is another one than that of 1979; "… 2 (2024)" is a season.
+    var other = (result.season || 1) === 1 && /\(((?:19|20)\d\d)\)/.exec(result.title || ''), began = parseInt(movie.release_date || movie.first_air_date, 10);
+    if (other && began && Math.abs(other[1] - began) > 1) return false;
     // An anime and a drama of one name ("True Beauty").
     var kinds = movie.genre_ids || (movie.genres || []).map(function (g) { return g.id; });
     if (result.drawn !== undefined && kinds.length && result.drawn !== kinds.indexOf(16) >= 0) return false;
     names = names || [movie.name || movie.title, movie.original_title, movie.original_name];
-    var same = [result.title, result.original].concat(result.alt || []).some(function (r) { return names.some(function (n) { return sameName(r, n); }); });
+    var year = !movie.name && !!result.year && result.year === +String(movie.release_date || '').slice(0, 4);
+    var same = [result.title, result.original].concat(result.alt || []).some(function (r) { return r && names.some(function (n) { return sameName(r, n, !movie.name && !result.year) || !movie.name && n && sameFilm(r, n, year); }); });
     return same && sameYear(result, movie);
   }
   function sameYear(result, movie) {
@@ -2742,21 +2888,36 @@
 
   // A site may name a title its own way ("Незаплановане кохання" — Crash Landing on You): when none of its results is
   // the card's, the original name is read from the pages of the first ones.
+  // A site that finds nothing by its usual names ("wide") is first asked for the card's other ones (names.more).
   function readAliases(src, all, movie, names, done) {
-    var asked = !src.aliases || all.some(function (t) { return matches(t, movie, names); }) ? [] :
-      all.filter(function (t) { return sameYear(t, movie); }).slice(0, 4), left = asked.length;
-    if (!left) return done();
-    asked.forEach(function (t) {
-      request(t.id, function (error, page) {
-        if (!error) t.alt = (t.alt || []).concat(src.aliases(page));
-        if (!--left) done();
+    var began = parseInt(movie.release_date || movie.first_air_date, 10) || 0;
+    function far(t) { return began && t.year ? Math.abs(t.year - began) : 1; }
+    // Only a later part ("Покемон: X и Y" for the first Pokémon) is not yet the title.
+    function found() { return all.some(function (t) { return far(t) <= 1 && matches(t, movie, names); }); }
+    if (found()) return done();
+    var more = src.wide && names.more || [];
+    (function next(i) {
+      if (i >= more.length || i && found()) return pages();
+      src.search(more[i], function (error, list) {
+        (list || []).forEach(function (t) { if (!all.some(function (x) { return x.id === t.id; })) all.push(t); });
+        next(i + 1);
       });
-    });
+    }(0));
+    function pages() {
+      var asked = !(src.aliases || src.names) || found() ? [] : all.filter(function (t) { return sameYear(t, movie); })
+        .map(function (t, i) { return {t: t, at: far(t) * 100 + i}; }).sort(function (a, b) { return a.at - b.at; }).slice(0, 4).map(function (x) { return x.t; }), left = asked.length;
+      if (!left) return done();
+      asked.forEach(function (t) {
+        function got(list) { t.alt = (t.alt || []).concat(list || []); if (!--left) done(); }
+        if (src.names) return src.names(t, got);
+        request(t.id, function (error, page) { got(error ? [] : src.aliases(page)); });
+      });
+    }
   }
 
   // The best quality a voice-over has, read from its first episode's stream (the qualities a source gives).
   function qualityName(height) {
-    return height >= 2000 ? '4K' : height === 1440 ? '1440p' : height >= 1000 ? '1080p' : height >= 700 ? '720p' : height >= 470 ? '480p' : height ? height + 'p' : '';
+    return height >= 2000 ? '4K' : height === 1440 ? '1440p' : height >= 1000 ? '1080p' : height === 900 ? '900p' : height >= 700 ? '720p' : height >= 470 ? '480p' : height ? height + 'p' : '';
   }
   // Lampa matches parseInt(menu key) against the global 1080 default before play.
   // Keep numeric labels for probes, and scope the override to these specific streams.
@@ -2865,15 +3026,28 @@
     var n = {uk: movie.name || movie.title, original: movie.original_title || movie.original_name, en: '', ru: '', romaji: '', all: [], serial: !!movie.name, seasons: [],
       tmdb: movie.id && (!movie.source || movie.source === 'tmdb') ? (movie.name ? 'tv:' : 'movie:') + movie.id : ''};
     function finish() {
-      n.all = [n.uk, n.original, n.en, n.ru, n.romaji].concat(n.alts || []).filter(function (t, i, a) { return t && a.indexOf(t) === i; });
-      done(namesCache[key] = n);
+      n.all = [n.uk, n.original, n.en, n.ru, n.romaji].concat(latin || [], n.alts || []).filter(function (t, i, a) { return t && a.indexOf(t) === i; });
+      // What else a Russian site may be asked for: another Russian name, another in Latin letters.
+      var other = n.all.filter(function (t) { return [n.uk, n.en, n.ru, n.romaji].every(function (x) { return plain(x) !== plain(t); }); });
+      n.all.more = [other.filter(function (t) { return /[а-я]/i.test(t) && !/[іїєґ]/i.test(t); })[0], other.filter(function (t) { return /[a-z]{3}/i.test(t) && LATIN.test(t); })[0]].filter(Boolean);
+      // Without the catalogue the Russian and English names are not known: the next search asks it again.
+      if (!n.poor) namesCache[key] = n;
+      done(n);
     }
+    // "THE GOD OF HIGH SCHOOL ゴッド・オブ・ハイスクール" is two names.
+    var LATIN = /^[\x20-\x7e\u00c0-\u017e×]+$/, latin = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(n.original || '') && (/^[\x20-\x7e×]*[a-z]{3}[\x20-\x7e×]*/i.exec(n.original) || [''])[0].trim();
+    if (!latin || !/ /.test(latin)) latin = '';
     // A card from another catalogue (a community list) may carry TMDB's number too: it counts only if
     // TMDB's original name for that number is the card's.
     var own = !movie.source || movie.source === 'tmdb';
     if (!movie.id || !own && !/^\d+$/.test(String(movie.id))) return finish();
     var url = Lampa.TMDB.api((movie.name ? 'tv/' : 'movie/') + movie.id + '?api_key=' + Lampa.TMDB.key() + '&language=en-US&append_to_response=alternative_titles,translations');
-    new Lampa.Reguest().silent(url, function (json) {
+    var asked = 0;
+    // A silent catalogue is asked twice.
+    function lost() { if (asked++) { n.poor = true; finish(); } else setTimeout(ask, 1000); }
+    function ask() { new Lampa.Reguest().silent(url, function (json) { if (json) read(json); else lost(); }, lost); }
+    ask();
+    function read(json) {
       if (!own) {
         if (!plain(n.original) || !json || plain(json.original_name || json.original_title) !== plain(n.original)) return finish();
         n.tmdb = (movie.name ? 'tv:' : 'movie:') + movie.id;
@@ -2891,11 +3065,16 @@
       // TMDB's own Russian name is a translation, not an alternative title: AnimeLib, YummyAnime and others use it.
       ((json && json.translations && json.translations.translations) || []).forEach(function (t) {
         var ru = t.iso_639_1 === 'ru' && t.data && (t.data.name || t.data.title);
-        if (ru) { if (n.ru && n.ru !== ru) alts.push({title: n.ru}); n.ru = ru; }
+        if (ru) { if (n.ru && n.ru !== ru) alts.unshift({iso_3166_1: 'RU', title: n.ru}); n.ru = ru; }
+        // Without an English name TMDB gives the hieroglyphs: "クレヨンしんちゃん" is "Crayon Shin-chan" in other languages.
+        var t2 = t.data && (t.data.name || t.data.title);
+        if (n.en && !LATIN.test(n.en) && t2 && LATIN.test(t2)) n.en = t2;
       });
-      n.alts = alts.map(function (a) { return a.title; }).slice(0, 30);
+      // Those the sites know first: there may be a hundred.
+      function rank(a) { var i = ['RU', 'UA', 'JP', 'US', 'GB'].indexOf(a.iso_3166_1); return i < 0 ? 9 : i; }
+      n.alts = alts.map(function (a, i) { return {title: a.title, at: rank(a) * 1000 + i}; }).sort(function (a, b) { return a.at - b.at; }).map(function (a) { return a.title; }).slice(0, 30);
       finish();
-    }, finish);
+    }
   }
 
   // Our helper runs only once "Наш браузер" has been opened since the TV was switched on. Lampa may not
