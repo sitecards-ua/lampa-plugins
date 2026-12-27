@@ -4296,6 +4296,8 @@
     // The list's height is the screen less the filter row (as online_mod does): without it the list grows
     // past the screen and does not scroll to the focused episode.
     scroll.minus(files.render().find('.explorer__files-head'));
+    // TMDB joins the words of a description so that they cannot be parted ("Сімпсони"): the line ran out of its column.
+    try { files.render().find('.explorer-card__descr').text(function (i, t) { return t.replace(/\u00a0/g, ' '); }); } catch (e) {}
     var movie = object.movie || {};
     // Lampa itself gives a series without a title "Фильм не найден".
     var name = movie.name || movie.title || '';
@@ -4306,7 +4308,7 @@
       ownReady.splice(0).forEach(function (f) { f(); });
       if (destroyed) return;
       var card = files.render(), later = seasonMark([movie.name, movie.original_name]) > 1 || /част|part|фильм/i.test(name + ' ' + (movie.original_name || ''));
-      card.find('.explorer-card__descr').text(t && t.overview || 'Опису немає.');
+      card.find('.explorer-card__descr').text((t && t.overview || 'Опису немає.').replace(/\u00a0/g, ' '));
       if (!t) return;
       ownInfo.exact = !later;
       card.find('.explorer-card__genres').text((t.genres || []).slice(0, 3).map(function (g) { return g.name; }).join(', '));
@@ -5779,7 +5781,7 @@
       });
       // First in the row. Other plugins add their buttons later, and one rebuilds the row from copies: so
       // whichever copy is on the page now is moved, and nothing is inserted a second time.
-      var row = render.find('.full-start-new__buttons, .full-start__buttons').first(), first = row.children('.selector').first();
+      var row = render.find('.full-start-new__buttons, .full-start__buttons').first(), first = row.children('.selector').not('.view--cs-again').first();
       if (first.length) first.before(button); else row.append(button);
       var torrent = torrentButton(render);
       if (torrent) button.after(torrent);
@@ -5789,11 +5791,14 @@
       });
       function toFront() {
         var now = render.find('.view--cs-anitube').first();
-        if (now.length && now.prev().length) now.parent().prepend(now);
+        // Only "Продовжити" of a watched title stands before it (lampa2/again.js).
+        var again = render.find('.view--cs-again').first();
+        if (now.length && now.prev().length && now.prev()[0] !== again[0]) { if (again.length) again.after(now); else now.parent().prepend(now); }
+        if (again.length && again.prev().length) again.parent().prepend(again);
         var near = render.find('.view--cs-torrent').first();
         if (now.length && near.length && now.next()[0] !== near[0]) now.after(near);
         // It looks focused, but Lampa may still hold the element the copy replaced: OK would do nothing.
-        [now, near].forEach(function (b) {
+        [again, now, near].forEach(function (b) {
           if (b.hasClass('focus')) { try { Navigator.focus(b[0]); } catch (error) { log('focus ' + error); } }
         });
       }
@@ -5876,6 +5881,8 @@
       '.cs-anitube--loaded .cs-anitube__img img{opacity:1}' +
       '.cs-anitube__body{flex-grow:1;padding:1.2em;display:flex;flex-direction:column;min-width:0}' +
       '.cs-anitube__head{display:flex;justify-content:space-between;align-items:center}' +
+      // The space below: the tails of "р" and "у" were cut off.
+      '.cs-anitube__title,.cs-anitube__name{padding-bottom:.25em;margin-bottom:-.25em}' +
       '.cs-anitube__title{font-size:1.7em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}' +
       '.cs-anitube__time{padding-left:2em;opacity:.7;white-space:nowrap}' +
       '.cs-anitube__name{opacity:.7;margin-top:.3em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}' +
