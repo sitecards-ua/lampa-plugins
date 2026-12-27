@@ -742,12 +742,14 @@
     return null;
   }
   var DATAVEX = {
-    name: 'datavex', title: 'Datavex', russian: true,
+    name: 'datavex', title: 'Datavex', russian: true, shut: 0,
     sites: ['https://api.datavex.ws', 'https://api.nextembed.ws', 'https://api.synchroncode.com'],
     // The page of a title from the first address that answers → done(error, page, address).
     page: function (id, done) {
+      if (Date.now() < DATAVEX.shut) return done('сайт зараз не віддає фільми');
       (function next(i, why) {
-        if (i >= DATAVEX.sites.length) return done(why);
+        // Refused by every address (HTTP 422 since 27.12.2026): left alone for ten minutes.
+        if (i >= DATAVEX.sites.length) { if (/^HTTP 4/.test(why)) DATAVEX.shut = Date.now() + 600000; return done(why); }
         request(DATAVEX.sites[i] + '/embed/' + id, function (error, page) {
           // 404: the address is alive, the title is not there.
           if (error === 'HTTP 404') return done(null, '');
@@ -1431,6 +1433,7 @@
         }
         progress.tick(v);
         if (v.ended) return open(index + 1);
+        if (still(v, ad && ad.offsetWidth && !ad.paused)) return;
         paint(v);
         var engine = p.player.tech({IWillNotUseThisInPlugins:true}).hlsjs;
         if (engine && engine !== hls && engine.config) {
@@ -1512,6 +1515,19 @@
         setTimeout(look, 15);
       }());
     }
+    // It stood still in the middle for 20 s and loaded nothing: once more from the same place, then say so. After two good minutes it may be tried again.
+    function still(v, busy) {
+      var now = Date.now(), at = v.currentTime + '/' + (v.buffered.length ? v.buffered.end(v.buffered.length - 1) : 0);
+      if (started || busy || v.paused || at !== life.last) {
+        if (!started && retry && now - life.began > 120000) retry = 0;
+        life.last = at; life.moved = now;
+        return false;
+      }
+      if (now - life.moved <= 20000) return false;
+      ev('stalled', state(v));
+      if (retry) close('Відео зупинилось. Спробуйте іншу озвучку.'); else { retry = 1; open(index, true); }
+      return true;
+    }
     function tickDatavex(w, d, ep) {
       if (DATAVEX.sites.indexOf(w.location.origin) < 0) return;
       if (!d.getElementById('cs-parlorate-ui') && d.head) {
@@ -1532,7 +1548,8 @@
         // One change at a time and all before the start: changed while it plays, the TV may stand still for good.
         // The quality first: a change of it brings the first voice-over back.
         var h = heights(), top = wanted || h[0];
-        if (!h.length && Date.now() - started < 9000) return;
+        // Less than parStuck waits, or the whole page would be opened anew for want of a menu.
+        if (!h.length && Date.now() - started < 7000) return;
         if (h.length && !items('submenu_', 'Качество').some(function (e) { return chosen(e) && parseInt(e.textContent, 10) === top; })) { ev('pick', top); return pickHeight(top); }
         if (!single && voice.length && !voice.some(chosen)) { ev('pick', ep.audio); voice[0].click(); return; }
         clicked = true;
@@ -1542,9 +1559,7 @@
       }
       progress.tick(v);
       if (!started && (v.ended || v.duration > 60 && v.currentTime > v.duration - 0.7)) { progress.flush(v, true); return open(index + 1); }
-      // It stood still in the middle: once more from the same place, then say so.
-      if (started || v.paused || v.currentTime !== life.last) { life.last = v.currentTime; life.moved = Date.now(); }
-      else if (Date.now() - life.moved > 20000) { ev('stalled', state(v)); if (retry) return close('Відео зупинилось. Спробуйте іншу озвучку.'); retry = 1; return open(index, true); }
+      if (still(v)) return;
       paint(v);
       if (started && v.videoHeight && v.currentTime > 0 && !v.seeking && v.readyState >= 2) {
         ev('started', state(v) + ' quiet=' + life.quiet);
@@ -2184,7 +2199,11 @@
           var voices = error ? [] : playerjsVoices(list, 'UAFlix');
           done(voices.length ? null : error || 'на сторінці немає серій', voices);
         });
-        UAFLIX.playlist(page, function (list) { done(null, list.length ? list : film); });
+        // The player of a whole series ("Сімпсони") whose list did not come is no film: it stood as one episode.
+        UAFLIX.playlist(page, function (list) {
+          if (!list.length && !/\/films\//.test(item.id) && item.film !== true && /zetvideo\.net\/serial\//.test(page)) return done('список серій недоступний');
+          done(null, list.length ? list : film);
+        });
       }
     },
     playlist: function (page, done) {
@@ -2805,6 +2824,7 @@
               t.alt = t.alt.concat(said((/itemprop="alternateName">([^<]+)</.exec(page) || [])[1]));
               // "Ґодзілла (1-2 сезон)" is a series, a film has its year there.
               if (/<h1[^>]*>[^<]*\([^()<]*сезон/i.test(page)) t.film = false;
+              t.short = /короткометраж/i.test(page.slice(0, page.indexOf('Рік виходу') + 1 || 5000));
             }
             if (!--left) done(null, found);
           });
@@ -3059,9 +3079,11 @@
     },
     voices: function (item, done) {
       var list = [], by = {}, parts = [item].concat(item.rest || []);
-      (function next(i) {
+      (function next(i, again) {
         if (i >= parts.length) return done(null, list.filter(function (v) { v.episodes = inOrder(v.episodes); return v.episodes.length; }).sort(bySubs));
         getJson(MIKAI.api + '/anime/' + parts[i].id, function (error, data) {
+          // The second half of a season went without a word when its request had failed.
+          if (error && i && !again) return setTimeout(function () { next(i, true); }, 1000);
           if (error && !i) return done(error);
           var seen = {};
           (!error && data && data.result && data.result.players || []).forEach(function (p) {
@@ -3406,6 +3428,8 @@
     // "Дораэмон (2005)" is another one than that of 1979; "… 2 (2024)" is a season.
     var other = (result.season || 1) === 1 && /\(((?:19|20)\d\d)\)/.exec(result.title || ''), began = parseInt(movie.release_date || movie.first_air_date, 10);
     if (other && began && Math.abs(other[1] - began) > 1) return false;
+    // "Пила" of 2003 is the short film from which that of 2004 was made.
+    if (result.short && began && result.year && result.year !== began) return false;
     // An anime and a drama of one name ("True Beauty").
     var kinds = movie.genre_ids || (movie.genres || []).map(function (g) { return g.id; });
     if (result.drawn !== undefined && kinds.length && result.drawn !== kinds.indexOf(16) >= 0) return false;
