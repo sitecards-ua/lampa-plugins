@@ -4318,6 +4318,15 @@
     if (ownCard) setTimeout(function () { if (ownInfo === undefined) { ownInfo = null; ownReady.splice(0).forEach(function (f) { f(); }); } }, 4000);
     var source = ANITUBE, titles = [], voices = [], titleIndex = 0, voiceIndex = 0, last = null, tmdb = {};
     var saved = object.csPick || movie.csUhdPick || (Lampa.Storage.get(CHOICE_KEY, '{}') || {})[movie.id] || {};
+    var begun = 0;
+    // Watched in a torrent since then: its season is opened, the voice-over stays the chosen one.
+    if (movie.name && !object.csPick && !movie.csUhdPick) try {
+      var torrent = window.csAgain && window.csAgain.row(movie);
+      if (torrent && torrent.release && torrent.season && torrent.season !== (saved.season || 1)) {
+        saved = Lampa.Arrays && Lampa.Arrays.clone ? Lampa.Arrays.clone(saved) : JSON.parse(JSON.stringify(saved));
+        delete saved.title; saved.season = begun = torrent.season;
+      }
+    } catch (e) {}
     var avail = {}, destroyed = false, manualSearch = false, allMode = !saved.one;
     // Chosen on the phone (lampa2/phone.js): only that site is read, the others when the viewer goes to the filters.
     var alone = !!object.csAlone && !!saved.source;
@@ -4532,10 +4541,13 @@
       filter.onSearch = function (value) { _this.look(source, value); };
       filter.onSelect = function (type, a, b) {
         if (type === 'sort' && a.source === 'all') { allMode = true; remember(); _this.buildFilter(); }
-        else if (type === 'sort') { allMode = false; byHand = false; saved = {}; _this.look(SOURCES.filter(function (s) { return s.name === a.source; })[0] || source); }
+        else if (type === 'sort') {
+          // Another site: the season on the screen stays.
+          begun = movie.name && titles.length && season() > 1 ? season() : 0; saved = begun ? {season: begun} : {};
+          allMode = false; byHand = false; _this.look(SOURCES.filter(function (s) { return s.name === a.source; })[0] || source); }
         if (type === 'filter') {
           byHand = false;
-          if (a.stype === 'title') { titleIndex = b.index; titles.auto = false; voiceIndex = 0; saved.voice = ''; _this.loadVoices(); }
+          if (a.stype === 'title') { begun = 0; titleIndex = b.index; titles.auto = false; voiceIndex = 0; saved.voice = ''; _this.loadVoices(); }
           if (a.stype === 'voice') { voiceIndex = b.index; remember(); _this.draw(); }
           // Another season keeps the voice-over when that season has it.
           if (a.stype === 'season') {
@@ -4591,6 +4603,8 @@
       // The earliest season a site has: its voice-overs carry theirs, or the title does.
       function earliest(title) {
         var list = (title.probedVoices || []).map(function (v) { return v.season; }).filter(function (n) { return n > 0; });
+        // The season watched in a torrent is as good as the first one.
+        if (begun && (list.indexOf(begun) >= 0 || !list.length && title.season === begun)) return 1;
         return list.length ? Math.min.apply(Math, list) : title.season || 1;
       }
       function finished() {
@@ -4641,7 +4655,7 @@
         _this.collect(src, null, function (all, sure, failed) {
           if (!sure.length) return settled({state: failed ? 'error' : 'no', error: failed});
           var sorted = sortTitles(sure);
-          if (src === chosen) wantedFirst(sorted, saved);
+          if (src === chosen || begun) wantedFirst(sorted, saved);
           (function candidate(k) {
             probe(src, sorted[k], sure, function () {
               found[i] = {titles: sure, index: sure.indexOf(sorted[k]), season: movie.name ? earliest(sorted[k]) : 1, russian: !!src.russian,
@@ -4846,7 +4860,10 @@
           voiceIndex = n;
           found = !saved.season || !v.season || v.season === saved.season;
         });
-        if (!saved.voice) voiceIndex = firstVoice(voices);
+        if (!saved.voice) {
+          voiceIndex = firstVoice(voices);
+          if (begun) { var those = voices.filter(function (v) { return v.season === begun; }); if (those.length) voiceIndex = voices.indexOf(those[firstVoice(those)]); }
+        }
         // The chosen site did not answer and another opened: the season watched, with another voice-over.
         else if (!found && saved.season && voices[voiceIndex] && voices[voiceIndex].title !== saved.voice) voices.some(function (v, n) { if (v.season === saved.season) { voiceIndex = n; return true; } });
         _this.buildFilter();
@@ -5395,6 +5412,20 @@
       return own;
     }
 
+    // The row a series is opened at: the episode it stopped at (also in a torrent), or the next one when that is over. A far row is
+    // not worth it: all the rows before it are drawn first.
+    function stoppedAt(list) {
+      var row, n = -1, i;
+      if (!movie.name || !list || list.length < 2) return 0;
+      try { row = window.csAgain && window.csAgain.row(movie); } catch (e) {}
+      if (row && row.episode && row.season === season()) for (i = 0; i < list.length; i++) if (+list[i].number === +row.episode) n = i;
+      try {
+        for (i = Math.min(list.length, 100) - 1; i >= 0 && n < 0; i--) if (place(list[i].number).percent > 0) n = i;
+        if (n >= 0 && place(list[n].number).percent >= 95 && list[n + 1]) n++;
+      } catch (e) {}
+      return n > 0 && n < 100 ? n : 0;
+    }
+
     this.draw = function () {
       this.reset();
       this.buildFilter();
@@ -5486,7 +5517,9 @@
           scroll.append(item);
           return item;
         }
-        grow(40);
+        var at = stoppedAt(voice.episodes);
+        grow(Math.max(40, at + 10));
+        if (at) last = scroll.render().find('.cs-anitube')[at] || null;
         _this.loading(false);
         if (phoneStart) phonePlay();
         if(source===ANIMELIB)startRows(voice);
