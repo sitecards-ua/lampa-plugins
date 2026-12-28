@@ -3023,7 +3023,9 @@
       // Through the helper: the API's own redirect loses the segments (see /unimay/ there).
       function local(u) { var x = /^https:\/\/api\.unimay\.media(\/v2\/hls\/[0-9a-f-]{36}\/[A-Za-z0-9_-]+\/index\.m3u8)$/.exec(u); return x ? HELPER + '/unimay' + x[1] : u; }
       Object.keys(qualities).forEach(function (q) { qualities[q] = local(qualities[q]); });
-      done(url ? null : 'Unimay не дав відео', local(url), qualities);
+      // hls.js took up to 220 MB for 1440p and the TV closed Lampa (23.12.2026); its own player needs 90 and seeks in 2 s (28.12.2026).
+      url = local(url);
+      done(url ? null : 'Unimay не дав відео', url, qualities, url.indexOf(HELPER + '/unimay/') === 0);
     }
   };
   // Mikai (mikai.me, Ukrainian anime): its JSON API (any origin) lists each title's voice-over teams with
@@ -5719,7 +5721,7 @@
             play(work.url);
             return;
           }
-          if (work.hls_type !== 'native' || !/^https:.*\.m3u8/.test(address)) return;
+          if (work.hls_type !== 'native' || !/^(?:https:|http:\/\/127\.0\.0\.1:8765\/unimay\/).*\.m3u8/.test(address)) return;
           work.hls_type = 'hlsjs';
           log('own player failed, hls.js: ' + address.split('?')[0]);
           play(address);
