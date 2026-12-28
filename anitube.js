@@ -161,7 +161,9 @@
   // quality, each ROT18 + base64. Its CDN allows any origin, so Lampa plays the link itself.
   // Streams tried in the TV's own player: it starts them in 2.5–3 s (hls.js: 6–8 s), and the panel does not
   // freeze (with hls.js the webOS clears its memory every 5 s, 0.5–0.9 s each time). Others stay with hls.js.
-  var TV_PLAYER = /^https:\/\/(?:[\w-]+\.)*(?:tortuga\.tw|solodcdn\.com|hdvbua\.pro|zetvideo\.net)\//;
+  // AniLibria since 28.12.2026: it has pieces of 23–27 MB among those of 4, hls.js took 80–130 MB more for one of them
+  // and the TV closed Lampa in the middle of an episode; with the TV's own player Lampa's memory does not change.
+  var TV_PLAYER = /^https:\/\/(?:[\w-]+\.)*(?:tortuga\.tw|solodcdn\.com|hdvbua\.pro|zetvideo\.net|libria\.fun)\//;
   var KODIK = 'https://kodikplayer.com', kodikInfo = '';
   function kodikUrl(link) { return /^\/\//.test(link) ? 'https:' + link : link; }
   function kodikDecode(s) {
@@ -2051,7 +2053,7 @@
     stream: function (episode, done) {
       var qualities = {};
       Object.keys(episode.files).forEach(function (q) { qualities[q] = episode.files[q]; });
-      done(null, qualities[episode.rowQuality], qualities);
+      done(null, qualities[episode.rowQuality], qualities, TV_PLAYER.test(qualities[episode.rowQuality]));
     }
   };
 
@@ -3815,6 +3817,31 @@
         work.csFrom = 0;
       }, true);
     });
+  }
+  // The TV's own player begins a jump in a stream at the start of the piece it falls into (they last some 10 s), and tells that a moment
+  // later. A short jump forward could so end where it began, or before it: then it goes on into the next piece.
+  function jumpOn() {
+    var place = 0, from = 0, want = 0, asked = 0, again = false;
+    function own(v) { return v && v.tagName === 'VIDEO' && /^https?:[^#]*\.m3u8/.test(v.currentSrc || v.src) && isFinite(v.duration); }
+    document.addEventListener('seeking', function (e) {
+      if (!own(e.target)) return;
+      if (!asked) from = place;
+      if (again && Math.abs(e.target.currentTime - want) < 1) { asked = Date.now(); return; }   // the jump made here
+      want = e.target.currentTime; asked = Date.now(); again = false;
+    }, true);
+    document.addEventListener('timeupdate', function (e) {
+      var v = e.target, now = v.currentTime;
+      if (!own(v) || v.seeking) return;
+      if (asked && now >= want && Date.now() - asked < 2500) return;   // it still tells the place that was asked for
+      if (asked && now < want && want > from + 2 && now <= from + 1 && !again && want + 10 < v.duration - 5) {
+        again = true; want += 10; asked = Date.now();
+        log('a jump forward from ' + Math.round(from) + ' s fell back to ' + Math.round(now));
+        v.currentTime = want;
+        return;
+      }
+      asked = 0; again = false; place = now;
+    }, true);
+    document.addEventListener('loadstart', function () { place = from = want = asked = 0; again = false; }, true);
   }
   // Black box for a Lampa that vanishes in the middle of a video, also while the PC is off: the TV notes every
   // 10 s what is playing and wipes the note on any normal end. A note found at the start is a break-off; the
@@ -5939,7 +5966,7 @@
     Lampa.Component.add('cs_anitube', component);
     Lampa.Listener.follow('full', addButton);
     addUHD();
-    if (window.addEventListener) crashNote();
+    if (window.addEventListener) { crashNote(); jumpOn(); }
     try { tickQuality(); } catch (e) { log('no tick in the qualities: ' + e.message); }
     log('loaded native-animelib-v1');
     // hls.js may keep up to ten minutes of video ahead; the TV has 860 MB for everything and closes Lampa when
