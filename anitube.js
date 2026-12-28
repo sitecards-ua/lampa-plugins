@@ -3384,6 +3384,13 @@
   // їхній код лишився — повернути, дописавши назад у SOURCES, якщо оживуть.
   // UAFlix — після Eneyida/UASerials/Serialno: його не дивляться (переклад і озвучка найгірші), 18.12.2026.
   var SOURCES = [ANITUBE, ANIMEON, MIKAI, ANIMEUA, ENEYIDA, UASERIALS, SERIALNO, UAFLIX, KINOTRON, LAVAKINO, KINOUKR, MOVIESTAPE, BAMBOO, UNIMAY, UFDUB, ANILIBRIA, SAMEBAND, ANIMELIB, YANI, YUMMY, ANIMESSS, DORAMMA];
+  // Nothing but anime (Bamboo also has Asian series) is there: a film or series with actors is not asked for. To "Death Note" (2017) and Netflix's
+  // "One Piece" they gave the anime of the same name (28.12.2026, nine such titles). AniLibria has that very film and is asked.
+  [ANIMEON, MIKAI, ANIMEUA, BAMBOO, UNIMAY, YANI, YUMMY, PARLORATE].forEach(function (s) {
+    var asks = s.queries;
+    s.drawnOnly = true;
+    s.queries = function (n) { return n.live ? [] : asks.call(s, n); };
+  });
   var system = window.webOSSystem || window.PalmSystem;
   if (system && system.identifier === 'com.claudespace.lampa2') SOURCES.splice(SOURCES.indexOf(YUMMY), 0, PARLORATE);
   // The phone lists it itself and the TV plays it.
@@ -3648,7 +3655,9 @@
         .map(function (s) { return {number: s.season_number, at: +s.air_date.slice(0, 4) + (s.air_date.slice(5, 7) - 1) / 12, count: s.episode_count || 0}; });
       var alts = json && json.alternative_titles ? json.alternative_titles.results || json.alternative_titles.titles || [] : [];
       n.en = json && (json.name || json.title) || '';
-      n.drama = !!json && /^(ko|ja|zh|cn|th)$/.test(json.original_language) && !(json.genres || []).some(function (g) { return g.id === 16; });
+      var drawn = json && (json.genres || []).some(function (g) { return g.id === 16; });
+      n.live = !!json && (json.genres || []).length > 0 && !drawn && !/^(ko|ja|zh|cn|th)$/.test(json.original_language || 'ja');
+      n.drama = !!json && /^(ko|ja|zh|cn|th)$/.test(json.original_language) && !drawn;
       alts.forEach(function (a) {
         if (a.iso_3166_1 === 'RU' && !n.ru) n.ru = a.title;
         if (a.iso_3166_1 === 'JP' && /^[\x00-\x7f]+$/.test(a.title) && !n.romaji) n.romaji = a.title;
