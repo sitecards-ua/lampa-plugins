@@ -859,8 +859,11 @@
   // "Дубляжная" / "ТО Дубляжная", "AniDUB" / "AniDub Online", "Творческая студия МИР" / "мир",
   // "AniLiberty (AniLibria)" / "AniLibria" / "AniLibria.TV", "Tsukihana" / "Цукіхана"). Subtitles stay apart from the
   // voice-over, and so does a dub that is marked as one: One Piece has both "SaloVpalo" and "SaloVpalo DUB" on one site.
+  // Two pictures are two rows: "Колодій (кольорова версія)" of "Spider-Noir" was hidden under "Колодій (чорно-біла версія)" (28.12.2026).
   function voiceKey(title) {
     var t = String(title || '').toLowerCase().replace(/[ʼ’'`]/g, ''), subs = /[cс]убтитр|subtitles|(?:^|[\s|._-])subs?\s*$/.test(t);
+    var look = '';
+    t = t.replace(/(?:(?:кольоров|цветн)[а-яіїє]*|((?:чорно|черно)[\s–-]*(?:біл|бел)[а-яіїє]*|black\s*(?:&|and)\s*white)|colou?r(?:ed|ized)?(?=\s*(?:version|\))))(?:\s*верс[а-яіїє]*|\s*version)?/, function (all, bw) { look = bw ? 'bw:' : 'color:'; return ' '; });
     t = t.replace(/\((?:дубл\.|дублирован[^)]*)\)/, '(dub)').replace(/^\s*амс\s*$/, 'amc').replace(/([а-яіїєґ])\+(?=\s|$)/, '$1plus');
     // The channel, not the mark "укр".
     t = t.replace(/^(\s*)(?:трк\s+)?україна(?=\s*(?:$|[|(]))/, '$1trkukraina');
@@ -873,8 +876,8 @@
     // дубльований". These keys are the only ones in Cyrillic: the studio "Dubляж" is not a dub.
     bare = t.replace(/[^a-zа-яіїєґё0-9]+/g, ' ').trim();
     kind = /^(проф\S* |аматор\S* |люб\S* )?(одно|дво|багато)х?гол\S*(?: зак\S*)?$/.exec(bare);
-    if (!subs && kind) return (kind[1] || '').replace(/^люб/, 'амат').slice(0, 4) + kind[2] + 'голосий' + (dub ? ':dub' : '');
-    if (!subs && dub && /^(?:проф\S*)?$/.test(bare)) return 'дубляж';
+    if (!subs && kind) return look + (kind[1] || '').replace(/^люб/, 'амат').slice(0, 4) + kind[2] + 'голосий' + (dub ? ':dub' : '');
+    if (!subs && dub && /^(?:проф\S*)?$/.test(bare)) return look + 'дубляж';
     t = t.replace(/^[\s#«"]*(?:то|тс|творческая студия|творча студія|студия|студія|студії)\s+/, ' ')
       .replace(/[\s.]+(?:online|tv)\s*$/, ' ')
       // "Цукіхана" is "Tsukihana", "Постмодерн" is "Postmodern".
@@ -885,7 +888,7 @@
     t = SAME_STUDIO[t] || t;
     // These two make nothing but dubs.
     if (dub && t !== 'postmodern' && t !== 'ledoyen') t += ':dub';
-    return (subs ? 'sub:' : '') + t;
+    return (subs ? 'sub:' : '') + look + t;
   }
   var LATIN = {'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'ґ': 'g', 'д': 'd', 'е': 'e', 'є': 'e', 'ё': 'e', 'ж': 'zh', 'з': 'z', 'и': 'i', 'і': 'i', 'ї': 'i', 'й': 'i', 'к': 'k', 'л': 'l', 'м': 'm',
     'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u', 'ф': 'f', 'х': 'h', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'sch', 'ъ': '', 'ы': 'i', 'ь': '', 'э': 'e', 'ю': 'iu', 'я': 'ia'};
