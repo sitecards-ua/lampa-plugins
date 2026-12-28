@@ -859,11 +859,12 @@
   // "Дубляжная" / "ТО Дубляжная", "AniDUB" / "AniDub Online", "Творческая студия МИР" / "мир",
   // "AniLiberty (AniLibria)" / "AniLibria" / "AniLibria.TV", "Tsukihana" / "Цукіхана"). Subtitles stay apart from the
   // voice-over, and so does a dub that is marked as one: One Piece has both "SaloVpalo" and "SaloVpalo DUB" on one site.
-  // Two pictures are two rows: "Колодій (кольорова версія)" of "Spider-Noir" was hidden under "Колодій (чорно-біла версія)" (28.12.2026).
+  // Two versions are two rows: "Колодій (кольорова версія)" of "Spider-Noir" was hidden under "Колодій (чорно-біла версія)", and "ТЕТ (описова)"
+  // of "Game of Thrones", told for those who do not see, was in one row with "ТЕТ" (28.12.2026).
   function voiceKey(title) {
     var t = String(title || '').toLowerCase().replace(/[ʼ’'`]/g, ''), subs = /[cс]убтитр|subtitles|(?:^|[\s|._-])subs?\s*$/.test(t);
     var look = '';
-    t = t.replace(/(?:(?:кольоров|цветн)[а-яіїє]*|((?:чорно|черно)[\s–-]*(?:біл|бел)[а-яіїє]*|black\s*(?:&|and)\s*white)|colou?r(?:ed|ized)?(?=\s*(?:version|\))))(?:\s*верс[а-яіїє]*|\s*version)?/, function (all, bw) { look = bw ? 'bw:' : 'color:'; return ' '; });
+    LOOKS.forEach(function (l) { t = t.replace(l[0], function () { look += l[1]; return ' '; }); });
     t = t.replace(/\((?:дубл\.|дублирован[^)]*)\)/, '(dub)').replace(/^\s*амс\s*$/, 'amc').replace(/([а-яіїєґ])\+(?=\s|$)/, '$1plus');
     // The channel, not the mark "укр".
     t = t.replace(/^(\s*)(?:трк\s+)?україна(?=\s*(?:$|[|(]))/, '$1trkukraina');
@@ -890,6 +891,10 @@
     if (dub && t !== 'postmodern' && t !== 'ledoyen') t += ':dub';
     return (subs ? 'sub:' : '') + look + t;
   }
+  var LOOKS = [[/(?:(?:чорно|черно)[\s–-]*(?:біл|бел)[а-яіїє]*|black\s*(?:&|and)\s*white)(?:\s*верс[а-яіїє]*|\s*version)?/, 'bw:'],
+    [/(?:(?:кольоров|цветн)[а-яіїє]*|colou?r(?:ed|ized)?(?=\s*(?:version|\))))(?:\s*верс[а-яіїє]*|\s*version)?/, 'color:'],
+    [/(?:описов|аудіоопис|аудиоопис|тифлоком)[а-яіїє]*(?:\s*(?:верс|озвуч)[а-яіїє]*)?/, 'told:'],
+    [/(?:режисерськ|режиссерск)[а-яіїє]*(?:\s*верс[а-яіїє]*)?/, 'director:'], [/(?:розширен|расширенн)[а-яіїє]*(?:\s*верс[а-яіїє]*)?/, 'long:'], [/без\s*ценз[а-яіїє]*/, 'uncut:']];
   var LATIN = {'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'ґ': 'g', 'д': 'd', 'е': 'e', 'є': 'e', 'ё': 'e', 'ж': 'zh', 'з': 'z', 'и': 'i', 'і': 'i', 'ї': 'i', 'й': 'i', 'к': 'k', 'л': 'l', 'м': 'm',
     'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u', 'ф': 'f', 'х': 'h', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'sch', 'ъ': '', 'ы': 'i', 'ь': '', 'э': 'e', 'ю': 'iu', 'я': 'ia'};
   // What no rule of spelling tells. "Inari"/"InariDuB", "FanVoxUA"/"FanWoxUA", "НЗП"/"НеЗупиняйПродакшн", "AMC"/"АМС" and Bamboo stand under the same titles
