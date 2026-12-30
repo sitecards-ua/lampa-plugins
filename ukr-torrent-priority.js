@@ -30,6 +30,21 @@
     return UKR.test(text) || UA.test(text) ? -1 : 0;
   }
 
+  // Де саме в назві сказано про українську озвучку: [[від, до], …], разом із дужками після неї («Ukr (Dub, LeDoyen)»). Субтитри не рахуються.
+  function ukrMarks(value) {
+    var title = String(value || ''), year = title.search(YEAR), release = title.search(RELEASE), out = [], m;
+    if (year < 0 && release < 0) return out;
+    var from = year < 0 ? release : release < 0 ? year : Math.min(year, release);
+    function blank(all) { return all.replace(/[^]/g, ' '); }
+    var text = title.slice(from).replace(SUBS_AFTER, blank).replace(SUBS_LIST, blank);
+    [SUBS_REST, ST_REST].forEach(function (rest) { var end = text.search(rest); if (end >= 0) text = text.slice(0, end); });
+    var find = new RegExp('(^|[^a-zа-яіїєґ0-9])(' + WORD + '(?:\\s+(?:дубляж|озвучка|озвучення|dub)(?![a-zа-яіїєґ]))?(?:\\s*\\([^)]*\\))?)', 'ig');
+    while ((m = find.exec(text))) out.push([from + m.index + m[1].length, from + m.index + m[0].length]);
+    var ua = /(?:^|[\s[(|\/+,])UA(?=$|[\s\])|\/+,.&-])|\.UA(?=[.-])/g;
+    while ((m = ua.exec(text))) out.push([from + m.index + m[0].length - 2, from + m.index + m[0].length]);
+    return out.sort(function (a, b) { return a[0] - b[0]; }).filter(function (x, i, l) { return !i || x[0] >= l[i - 1][1]; });
+  }
+
   function streamsOf(item) {
     var list = Array.isArray(item.ffprobe) ? item.ffprobe : item.ffprobe && item.ffprobe.streams;
     return Array.isArray(list) ? list : [];
@@ -309,6 +324,7 @@
   if (typeof module !== 'undefined' && module.exports) module.exports = { install: install };
   if (typeof window === 'undefined') return;
   window.csRusAudio = rusAudio;
+  window.csUkrMarks = ukrMarks;
   window.csUkrAudio = hasUkrAudio;   // тим самим правилом позначає роздачі phone.js
   if (window.Lampa && window.Lampa.Parser) install(window.Lampa.Parser);
   else {

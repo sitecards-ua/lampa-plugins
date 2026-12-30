@@ -413,7 +413,7 @@
       getJson(ANIMEON.api + '/anime/search?text=' + encodeURIComponent(query), function (error, data) {
         if (error) return done(error);
         done(null, ((data && data.result) || []).map(function (a) {
-          return {title: a.titleUa || a.titleEn, original: a.titleEn, year: parseInt(a.releaseDate, 10) || 0, season: a.season || seasonOf(a.titleUa), id: a.id};
+          return {title: a.titleUa || a.titleEn, original: a.titleEn, year: parseInt(a.releaseDate, 10) || 0, season: a.season || seasonOf(a.titleUa), film: a.type === 'movie' || undefined, id: a.id};
         }));
       });
     },
@@ -2434,12 +2434,17 @@
       try { done(null, JSON.parse(file[1])); } catch (e) { done('ASHDI: незрозумілий плейлист'); }
     });
   }
+  // The page of a site may outlive its video: the address of the playlist answers 200 with "Файл не знайдено" ("Втеча з Шоушенка" on
+  // Kinotron and KinoUkr, 30.12.2026), and the player of the TV said "Відео не знайдено або пошкоджено".
+  var REMOVED = 'відео прибрали з сайту';
+  function isList(text) { return /#EXTM3U/.test(String(text).slice(0, 2000)); }
   // An ASHDI master over http lists its variants all as 480; each quality is its own folder after /hls/.
   function ashdiHls(master, done) {
     // Only the listed ones exist: 1080 of a 720p file answers 200 with an empty playlist, and nothing plays.
     var m = ashdiHttp(master);
     request(m, function (error, text) {
       if (error) return done(error);
+      if (!isList(text)) return done(REMOVED);
       var q = {}, best = 0;
       (String(text).match(/https?:\/\/[^\s"]+\/hls\/\d+\/[^\s"]+\.m3u8/g) || []).forEach(function (link) {
         var h = +/\/hls\/(\d+)\//.exec(link)[1];
@@ -2472,6 +2477,7 @@
   function hlsVariants(master, done) {
     request(master, function (error, text) {
       if (error) return done(error);
+      if (!isList(text)) return done(REMOVED);
       var lines = String(text).split(/\r?\n/), qualities = {}, best = 0, url = '';
       lines.forEach(function (line, i) {
         // Wide films (1920x960) count by their width; variant addresses may be relative (Tortuga).
@@ -3084,7 +3090,7 @@
           var n = (a.details && a.details.names) || {}, en = n.nameEnglish || '', native = n.nameNative || '';
           // "Фрірен 2" is "… 2nd Season" / "… Season 2" in its other names.
           var s = /season (\d+)/i.exec(en) || /(\d+)(?:st|nd|rd|th) season/i.exec(native) || /season (\d+)/i.exec(native);
-          return {title: n.name || en || native, original: native, alt: [en], year: a.year || 0, season: s ? +s[1] : seasonOf(n.name), id: a.id,
+          return {title: n.name || en || native, original: native, alt: [en], year: a.year || 0, season: s ? +s[1] : seasonOf(n.name), film: a.format === 'movie' || undefined, id: a.id,
             format: a.format || '', length: ((a.details && a.details.episodesInformation) || {}).episodes || 0};
         })));
       });
@@ -4362,7 +4368,7 @@
     });
     // The episodes do not wait for a slow TMDB.
     if (ownCard) setTimeout(function () { if (ownInfo === undefined) { ownInfo = null; ownReady.splice(0).forEach(function (f) { f(); }); } }, 4000);
-    var source = ANITUBE, titles = [], voices = [], titleIndex = 0, voiceIndex = 0, last = null, tmdb = {};
+    var source = ANITUBE, titles = [], voices = [], titleIndex = 0, voiceIndex = 0, last = null, tmdb = {}, catalogue = movie.number_of_seasons || 0;
     var saved = object.csPick || movie.csUhdPick || (Lampa.Storage.get(CHOICE_KEY, '{}') || {})[movie.id] || {};
     var begun = 0;
     // Watched in a torrent since then: its season is opened, the voice-over stays the chosen one.
@@ -4809,6 +4815,8 @@
         return done([direct],[direct]);
       }
       cardNames(movie, function (n) {
+        // A film started by the phone brings no number of seasons: it is known with the names.
+        catalogue = catalogue || (n.seasons || []).reduce(function (a, s) { return Math.max(a, s.number); }, 0);
         var queries = (query ? [query] : src.queries(n)).filter(function (q, i, all) { return q && all.indexOf(q) === i; });
         var seen = {}, all = [], failed = '', checkedOriginals = false;
         (function next(i) {
@@ -5198,6 +5206,53 @@
       saved = {source: e.src.name, title: String(e.title.id), voice: e.voice.title, season: e.voice.season};
       _this.useTitles(avail[e.src.name].titles);
     }
+    // A site may cut the last season of the catalogue in two: "Тільки я візьму новий рівень" is one of 25 episodes there, 12 and 13 on the sites.
+    // The film may begin before the site is looked through: its titles and voice-overs already tell the seasons.
+    function cutAfter(S) {
+      function next(x) { return x.season === S + 1; }
+      return !!movie.name && catalogue > 0 && catalogue <= S && (((avail[source.name] || {}).seasons || []).indexOf(S + 1) >= 0 || titles.some(next) || voices.some(next));
+    }
+    // The longest voice-over of the season here; 0 while one of them has not told its episodes.
+    function longest(S) {
+      var n = 0;
+      return voices.every(function (v) {
+        if ((v.season || S) !== S) return true;
+        (v.episodes || []).forEach(function (ep) { n = Math.max(n, +ep.number || 0); });
+        return !!v.episodes;
+      }) ? n : 0;
+    }
+    // The 13th of such a season is the first of the next one, in the same voice-over. A studio that is only behind the others has no such
+    // episode yet: nothing is taken instead.
+    function onward(want, voice) {
+      var src = source, S = season(), play = currentPlay, until = Date.now() + 8000;
+      function gone() { return destroyed || play !== currentPlay || phoneStart || source !== src; }
+      function none(why) { if (destroyed || !gone()) want.done(destroyed ? 'voice' : why || 'episode'); }
+      function take(e, left) {
+        if (gone()) return none();
+        var numbers = (e.voice.episodes || []).map(function (ep) { return +ep.number; }), number = numbers[0] > 1 ? +want.episode : left;
+        if (numbers.indexOf(number) < 0) return none();
+        phoneStart = {episode: number, voice: e.voice.title, source: src.name, season: S + 1, kodik: want.kodik, anyway: want.anyway, back: want.back, done: want.done};
+        useEntry(e);
+      }
+      (function wait() {
+        if (gone()) return none();
+        var a = avail[src.name], waiting = voices.filter(function (v) { return (v.season || S) === S && !v.episodes && v.load; }), left = waiting.length;
+        if ((!a || a.state === 'wait') && Date.now() < until) return setTimeout(wait, 300);
+        if (!cutAfter(S)) return none();
+        function known() {
+          var last = longest(S);
+          if (gone() || !last || +want.episode <= last) return none();
+          gather(S + 1, function (entries) {
+            var e = entries.filter(function (x) { return x.src === src && voiceKey(x.voice.title) === voiceKey(voice.title) && !x.voice.subs === !voice.subs; })[0];
+            if (!e) return none('voice');
+            if (e.voice.episodes) return take(e, +want.episode - last);
+            e.voice.load(function (error, eps) { if (error || !eps || !eps.length) return none('voice'); e.voice.episodes = eps; take(e, +want.episode - last); });
+          });
+        }
+        if (!left) return known();
+        waiting.forEach(function (v) { v.load(function (error, eps) { if (!error && eps && eps.length) v.episodes = eps; if (!--left) known(); }); });
+      }());
+    }
     // The phone app (lampa2/phone.js) asks this screen what it has found and starts a chosen voice-over.
     // Nothing here runs for a card opened with the remote.
     var phoneStart = null;
@@ -5208,7 +5263,9 @@
       if (want.voice && voice.title !== want.voice && !(voices.length === 1 && want.voice === source.title) || want.source && source.name !== want.source || want.season && movie.name && season() !== want.season) return want.done('voice');
       var at = movie.name ? -1 : 0;
       voice.episodes.forEach(function (ep, i) { if (movie.name && +ep.number === +want.episode) at = i; });
-      if (at < 0) return want.done('episode');
+      // A season only the site has may be counted on from the one before it: its first episode is the 13th.
+      if (at < 0 && +want.episode === 1 && catalogue > 0 && catalogue < season() && voice.episodes[0].number > 1) at = 0;
+      if (at < 0) return onward(want, voice);
       want.done('');
       _this.play(at, want.anyway, want.back);
     }
@@ -5675,7 +5732,7 @@
             Lampa.Controller.toggle('content');
           }
         }, function (episode) {
-          return {csKino: true, timeline: timelineFor(episode.number), csEpisode: {season: movie.name ? currentSeason : 0, number: movie.name ? episode.number : 0,
+          return {csKino: true, timeline: timelineFor(episode.number), csEpisode: {season: movie.name ? currentSeason : 0, number: movie.name ? episode.number : 0, most: longest(currentSeason), more: cutAfter(currentSeason),
             voice: voice.title, source: src.name, page: titles[titleIndex] ? String(titles[titleIndex].id) : ''}};
         });
         return;
@@ -5709,7 +5766,7 @@
         if (x.src === ANIMELIB || x.src !== src) cell.hls_type = native || x.src.native && x.src !== ANIMELIB ? 'native' : 'hlsjs';
         else if (native) cell.hls_type = 'native';
         if (x.src === src) return;
-        cell.csEpisode.source = x.src.name; cell.csEpisode.voice = x.voice.title; cell.csEpisode.page = String(x.title.id);
+        cell.csEpisode.source = x.src.name; cell.csEpisode.voice = x.voice.title; cell.csEpisode.page = String(x.title.id); cell.csEpisode.most = 0; cell.csEpisode.more = false;
       }
       // Tells our helper which second of an Aksor episode comes first: it fetches that piece ahead.
       function ahead(url, qualities, cell) {
@@ -5718,11 +5775,13 @@
         Object.keys(qualities || {}).forEach(function (k) { if (typeof qualities[k] === 'string') qualities[k] = add(qualities[k]); });
         return add(url);
       }
+      // The phone and the card go on by these: the last episode of the season here, and whether the site has a season the catalogue has not.
+      var most = longest(season()), more = cutAfter(season());
       var playlist = voice.episodes.map(function (episode) {
         var cell = {title: [name, episode.title === name ? '' : episode.title, label(voice)].filter(Boolean).join(' · ')};
         cell.hls_type = src.native ? 'native' : 'hlsjs';
         cell.csKino = true;
-        cell.csEpisode = {season: movie.name ? season() : 0, number: movie.name ? episode.number : 0, voice: voice.title, source: src.name, page: titles[titleIndex] ? String(titles[titleIndex].id) : ''};
+        cell.csEpisode = {season: movie.name ? season() : 0, number: movie.name ? episode.number : 0, most: most, more: more, voice: voice.title, source: src.name, page: titles[titleIndex] ? String(titles[titleIndex].id) : ''};
         // On webOS Lampa starts every video twice, to read a torrent's sound tracks from the first go. Here a
         // stream is one voice-over with one track: an empty list of tracks saves the second start (6.3 → 3.1 s).
         cell.voiceovers = [];
@@ -5885,7 +5944,7 @@
     } catch (error) { log('button ' + error); }
   }
   // For checks from the PC in our own browser (the same engine and network rules as Lampa).
-  window.claudespaceAnitubeApi = {release:'2026.12.26',plain: plain, ruVoice: ruVoice, studios: studiosFor, qualityOf: qualityOf,qualityRank: qualityRank, tvOnly: TV_ONLY, otherShow: OTHER_SHOW,scenery: scenery,localQuality:4,voiceKey: voiceKey, sources: SOURCES, matches: matches, readAliases: readAliases, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
+  window.claudespaceAnitubeApi = {release:'2026.12.26',plain: plain, ruVoice: ruVoice, studios: studiosFor, qualityOf: qualityOf,qualityRank: qualityRank, tvOnly: TV_ONLY, removed: REMOVED, otherShow: OTHER_SHOW,scenery: scenery,localQuality:4,voiceKey: voiceKey, sources: SOURCES, matches: matches, readAliases: readAliases, cardNames: cardNames, tortugaFile: tortugaFile, tortugaVoices: tortugaVoices, hlsVariants: hlsVariants};
   function init() {
     try { animelibCheck(); setInterval(function () { animelibCheck(); }, 60000); } catch (e) {}
     // Lampa's settings: "Кіно UA" → sign in to AnimeLib (its login page has a bot check, ALTCHA, so it
